@@ -24,6 +24,7 @@ export function cartContext({
   fetcher = fetch,
   nonce = randomUUID,
   logError,
+  measure = (_name, operation) => operation(),
 }) {
   let statePromise;
   const state = () => {
@@ -121,10 +122,12 @@ export function cartContext({
   }
   return {
     async getQuote(cartId, request) {
-      const owned = await graph(
-        "query AzupayOwnedCart($id:String!){cart(cart_id:$id){id}}",
-        { id: cartId },
-        request,
+      const owned = await measure("cart_ownership", () =>
+        graph(
+          "query AzupayOwnedCart($id:String!){cart(cart_id:$id){id}}",
+          { id: cartId },
+          request,
+        ),
       );
       requireValue(
         owned.cart?.id === cartId,
@@ -134,10 +137,12 @@ export function cartContext({
       );
       const value = nonce();
       const storage = await state();
-      await storage.put(
-        key(value),
-        JSON.stringify({ cartId, storeCode: request.storeCode }),
-        { ttl: TTL },
+      await measure("cart_state_write", () =>
+        storage.put(
+          key(value),
+          JSON.stringify({ cartId, storeCode: request.storeCode }),
+          { ttl: TTL },
+        ),
       );
       // Quote-save callbacks run before commit; a second save exposes the first marker.
       for (const capture of [false, true]) {
@@ -147,15 +152,19 @@ export function cartContext({
             ? [{ attribute_code: CAPTURE_ATTRIBUTE, value: nonce() }]
             : []),
         ];
-        const result = await graph(
-          "mutation AzupayBindCart($input:CartCustomAttributesInput!){setCustomAttributesOnCart(input:$input){cart{id custom_attributes{attribute_code value}}}}",
-          {
-            input: {
-              cart_id: cartId,
-              custom_attributes: customAttributes,
-            },
-          },
-          request,
+        const result = await measure(
+          capture ? "cart_bind_commit" : "cart_bind_first",
+          () =>
+            graph(
+              "mutation AzupayBindCart($input:CartCustomAttributesInput!){setCustomAttributesOnCart(input:$input){cart{id custom_attributes{attribute_code value}}}}",
+              {
+                input: {
+                  cart_id: cartId,
+                  custom_attributes: customAttributes,
+                },
+              },
+              request,
+            ),
         );
         const cart = result.setCustomAttributesOnCart?.cart;
         requireValue(
@@ -165,7 +174,9 @@ export function cartContext({
           409,
         );
       }
-      const saved = await storage.get(key(value));
+      const saved = await measure("cart_state_read", () =>
+        storage.get(key(value)),
+      );
       const binding = saved ? JSON.parse(saved.value) : null;
       requireValue(
         binding?.cartId === cartId &&
@@ -175,7 +186,9 @@ export function cartContext({
         "The native cart mapping is unavailable. Check the authenticated Azupay quote-save webhook before retrying.",
         503,
       );
-      const canonical = await quote(binding.quoteId);
+      const canonical = await measure("commerce_quote", () =>
+        quote(binding.quoteId),
+      );
       requireValue(
         marker(canonical) === value,
         "CART_CONTEXT_MISMATCH",

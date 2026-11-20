@@ -21,6 +21,7 @@ export function publicRequest(params) {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "POST, OPTIONS",
     "access-control-allow-headers": "Content-Type, Authorization",
+    "access-control-max-age": "600",
     vary: "Origin",
   };
   const method = params.__ow_method?.toUpperCase();

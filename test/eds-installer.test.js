@@ -423,7 +423,7 @@ async function earlierRelease(options, version) {
   }
   const path = join(options.target, containersPath);
   const current = await readFile(path, "utf8");
-  const installed = ["0.1.12", "0.1.13"].includes(version)
+  const installed = ["0.1.12", "0.1.13", "0.1.14"].includes(version)
     ? current
     : current
         .replace("  withAzupaySelector,\n", "")
@@ -448,6 +448,7 @@ async function earlierRelease(options, version) {
     "0.1.11",
     "0.1.12",
     "0.1.13",
+    "0.1.14",
   ].includes(version)
     ? installed
     : installed.replace(
@@ -477,6 +478,7 @@ for (const version of [
   "0.1.11",
   "0.1.12",
   "0.1.13",
+  "0.1.14",
 ]) {
   it(`explicitly upgrades ${version} without rewriting merchant checkout`, async (t) => {
     const options = await fixture(t);
@@ -530,6 +532,7 @@ for (const version of [
   "0.1.11",
   "0.1.12",
   "0.1.13",
+  "0.1.14",
 ]) {
   it(`upgrades unchanged ${version} assets without adding a second button registration`, async (t) => {
     const options = await fixture(t);
@@ -565,7 +568,7 @@ for (const version of [
     );
     assert.equal(
       JSON.parse(await readFile(manifestPath, "utf8")).version,
-      "0.1.14",
+      "0.1.15",
     );
     assert.equal((await installEds(options)).status, "unchanged");
   });

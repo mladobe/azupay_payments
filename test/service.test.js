@@ -12,7 +12,8 @@ function fixture() {
   const params = {
     AZUPAY_SIGNING_SECRET: "cd".repeat(32),
     AZUPAY_UAT_BOTH_CLIENT_ID: "uat-both",
-    AZUPAY_UAT_BOTH_API_KEY: "placeholder",
+    AZUPAY_UAT_BOTH_API_KEY: "SECR-test",
+    AZUPAY_UAT_BOTH_DISTRIBUTABLE_KEY: "DIST-test",
     AZUPAY_CHECKOUT_HOSTS: "pay-uat.azupay.com.au",
   };
   const config = {
@@ -39,6 +40,10 @@ function fixture() {
     now: () => 100000,
     getConfig: async () => normalizePaymentConfig(config),
     commerce: {
+      storeIdByCode: async (code) => {
+        assert.equal(code, "default");
+        return 1;
+      },
       getQuote: async () => quote,
       pendingOrders: async () => [],
       invoice: async (id) => calls.invoice.push(id),
@@ -85,6 +90,7 @@ function fixture() {
 }
 const input = {
   cartId: "maskedcart012345678901234567890123",
+  storeCode: "default",
   returnUrl: "https://shop.example/payment-return",
 };
 const order = {
@@ -96,6 +102,100 @@ const order = {
 };
 
 describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", () => {
+  it("loads scoped configuration while owned-cart binding is still pending, but waits for both before creating payment", async () => {
+    const f = fixture();
+    const quote = Promise.withResolvers();
+    const configuration = Promise.withResolvers();
+    const configurationStarted = Promise.withResolvers();
+    f.deps.commerce.getQuote = () => quote.promise;
+    f.deps.getConfig = (storeId) => {
+      assert.equal(storeId, 1);
+      configurationStarted.resolve();
+      return configuration.promise;
+    };
+    const session = paymentService(f.deps).createSession(input);
+    await configurationStarted.promise;
+    assert.equal(f.calls.create.length, 0);
+    configuration.resolve(normalizePaymentConfig(f.config));
+    await configuration.promise;
+    assert.equal(f.calls.create.length, 0);
+    quote.resolve(f.quote);
+    assert.equal((await session).amount, 10.29);
+    assert.equal(f.calls.create.length, 1);
+  });
+  it("never creates a payment when the parallel store/configuration lookup fails or differs from the verified quote", async () => {
+    for (const boundary of [
+      "store",
+      "configuration",
+      "ownership",
+      "mismatch",
+    ]) {
+      const f = fixture();
+      const failure = new Error(`${boundary} unavailable`);
+      if (boundary === "store")
+        f.deps.commerce.storeIdByCode = async () => {
+          throw failure;
+        };
+      if (boundary === "configuration")
+        f.deps.getConfig = async () => {
+          throw failure;
+        };
+      if (boundary === "ownership")
+        f.deps.commerce.getQuote = async () => {
+          throw failure;
+        };
+      if (boundary === "mismatch") f.quote.store_id = 2;
+      await assert.rejects(
+        paymentService(f.deps).createSession(input),
+        boundary === "mismatch"
+          ? { code: "CART_CONTEXT_MISMATCH" }
+          : (error) => error === failure,
+      );
+      assert.equal(f.calls.create.length, 0);
+    }
+  });
+  it("uses the receipt store's scoped sub-account for creation, status and validation without exposing credentials", async () => {
+    const f = fixture();
+    Object.assign(f.config, {
+      AZUPAY_UAT_BOTH_CLIENT_ID: "sub-account",
+      AZUPAY_UAT_BOTH_API_KEY: "SECR-sub-account",
+      AZUPAY_UAT_BOTH_DISTRIBUTABLE_KEY: "DIST-sub-account",
+    });
+    const profiles = [];
+    const stores = [];
+    const originalAzupay = f.deps.azupay;
+    f.deps.azupay = (profile) => {
+      profiles.push(profile);
+      return originalAzupay(profile);
+    };
+    f.deps.getConfig = async (storeId) => {
+      stores.push(storeId);
+      return normalizePaymentConfig(f.config);
+    };
+    const service = paymentService(f.deps);
+    const session = await service.createSession(input);
+    assert.equal(f.calls.create[0].clientId, "sub-account");
+    f.paid();
+    // Existing receipts keep their original profile when new-session settings change.
+    f.config.methods = "payid";
+    assert.equal((await service.status(session.receipt)).paid, true);
+    await service.validate({
+      ...order,
+      payment_additional_information: { azupay_receipt: session.receipt },
+    });
+    assert.deepEqual(stores, [1, 1, 1]);
+    assert.equal(profiles.length, 3);
+    for (const profile of profiles) {
+      assert.equal(profile.clientId, "sub-account");
+      assert.equal(profile.apiKey, "SECR-sub-account");
+      assert.equal(profile.distributableKey, "DIST-sub-account");
+    }
+    assert.doesNotMatch(JSON.stringify(session), /sub-account/);
+    assert.doesNotMatch(
+      JSON.stringify(verifyReceipt(session.receipt, f.params, { now: 100000 })),
+      /sub-account/,
+    );
+  });
   it("defaults to redirect and selects modal only from trusted scoped configuration", async () => {
     const defaults = fixture();
     assert.equal(
@@ -161,6 +261,7 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
       clientId: "evil",
     });
     assert.equal(session.amount, 10.29);
+    assert.equal(session.status, "WAITING");
     assert.equal(session.methods, "both");
     assert.equal(f.calls.create[0].paymentAmount, 10.29);
     assert.equal(f.calls.create[0].clientId, "uat-both");
@@ -174,6 +275,16 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
       42,
     );
     assert.equal(JSON.stringify(session).includes("placeholder"), false);
+    assert.equal(
+      JSON.stringify(session).includes(f.params.AZUPAY_UAT_BOTH_API_KEY),
+      false,
+    );
+    assert.equal(
+      JSON.stringify(session).includes(
+        f.params.AZUPAY_UAT_BOTH_DISTRIBUTABLE_KEY,
+      ),
+      false,
+    );
     assert.equal(
       await f.service
         .validate({
@@ -287,10 +398,14 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
 });
 
 describe("Azupay HTTP contract", () => {
-  it("uses raw Authorization, v1 API, documented envelope and escaped GET id", async () => {
+  it("uses raw SECR authorization for creates and DIST authorization for reads", async () => {
     const calls = [];
     const client = azupayClient(
-      { baseUrl: "https://api-uat.azupay.com.au/v1", apiKey: "placeholder" },
+      {
+        baseUrl: "https://api-uat.azupay.com.au/v1",
+        apiKey: "SECR-test",
+        distributableKey: "DIST-test",
+      },
       async (url, options) => {
         calls.push({ url, options });
         return { ok: true, json: async () => ({ ok: true }) };
@@ -302,7 +417,8 @@ describe("Azupay HTTP contract", () => {
       calls[0].url,
       "https://api-uat.azupay.com.au/v1/paymentRequest",
     );
-    assert.equal(calls[0].options.headers.Authorization, "placeholder");
+    assert.equal(calls[0].options.headers.Authorization, "SECR-test");
+    assert.equal(calls[0].options.method, "POST");
     assert.deepEqual(JSON.parse(calls[0].options.body), {
       PaymentRequest: { clientId: "client" },
     });
@@ -310,12 +426,14 @@ describe("Azupay HTTP contract", () => {
       calls[1].url,
       "https://api-uat.azupay.com.au/v1/paymentRequest?id=id%2B%2F%3D",
     );
-    assert.equal(calls[0].options.redirect, "error");
+    assert.equal(calls[1].options.headers.Authorization, "DIST-test");
+    for (const call of calls) assert.equal(call.options.redirect, "error");
   });
   it("surfaces network, HTTP and invalid JSON without echoing provider bodies", async () => {
     const profile = {
       baseUrl: "https://api-uat.azupay.com.au/v1",
-      apiKey: "placeholder",
+      apiKey: "SECR-test",
+      distributableKey: "DIST-test",
     };
     await assert.rejects(
       azupayClient(profile, async () => {
@@ -335,6 +453,54 @@ describe("Azupay HTTP contract", () => {
         },
       })).get("x"),
       { code: "AZUPAY_INVALID_RESPONSE" },
+    );
+  });
+  it("classifies documented Azupay validation failures without exposing provider details", async () => {
+    const profile = {
+      baseUrl: "https://api-uat.azupay.com.au/v1",
+      apiKey: "SECR-test",
+      distributableKey: "DIST-test",
+    };
+    for (const [reason, code] of [
+      [
+        "ClientId mismatch. Expecting: 'private-client-id'",
+        "AZUPAY_CLIENT_MISMATCH",
+      ],
+      [
+        "The paymentAmount cannot exceed the configured maximum amount. Please contact our Help Desk.",
+        "AZUPAY_AMOUNT_LIMIT",
+      ],
+      [
+        'object has missing required properties (["paymentAmount"])',
+        "AZUPAY_INVALID_REQUEST",
+      ],
+      ["Unknown rejection including private-client-id", "AZUPAY_API_ERROR"],
+    ]) {
+      for (const body of [
+        { message: reason },
+        {
+          message: "Bad request",
+          details: { failureCode: "ERR0.03", failureReason: reason },
+        },
+      ]) {
+        const client = azupayClient(profile, async () =>
+          Response.json(body, { status: 400 }),
+        );
+        await assert.rejects(client.create({}), (error) => {
+          assert.equal(error.code, code);
+          assert.equal(error.status, 502);
+          assert.doesNotMatch(error.message, /private-client-id|ERR0\.03/);
+          return true;
+        });
+      }
+    }
+    await assert.rejects(
+      azupayClient(
+        profile,
+        async () =>
+          new Response("<html>private-client-id</html>", { status: 400 }),
+      ).create({}),
+      { code: "AZUPAY_API_ERROR" },
     );
   });
 });

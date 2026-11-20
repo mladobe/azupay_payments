@@ -22,10 +22,22 @@ export function paymentService(deps) {
         "INVALID_CART",
         "A valid masked Commerce cart ID is required.",
       );
-      const quote = await commerce.getQuote(input.cartId, {
-        storeCode: input.storeCode,
-        authorization: input.authorization,
-      });
+      requireValue(
+        typeof input.storeCode === "string" &&
+          /^[a-zA-Z0-9_]{1,64}$/.test(input.storeCode),
+        "MISSING_STORE_CODE",
+        "The storefront must supply its Commerce store-view code.",
+      );
+      const [quote, { storeId, config }] = await Promise.all([
+        commerce.getQuote(input.cartId, {
+          storeCode: input.storeCode,
+          authorization: input.authorization,
+        }),
+        (async () => {
+          const storeId = await commerce.storeIdByCode(input.storeCode);
+          return { storeId, config: await getConfig(storeId) };
+        })(),
+      ]);
       requireValue(
         quote.is_active === true &&
           Number.isSafeInteger(Number(quote.id)) &&
@@ -34,6 +46,12 @@ export function paymentService(deps) {
           Number(quote.store_id) > 0,
         "INACTIVE_CART",
         "The cart is not active.",
+        409,
+      );
+      requireValue(
+        Number(quote.store_id) === storeId,
+        "CART_CONTEXT_MISMATCH",
+        "The cart does not belong to this store view. Refresh checkout before paying.",
         409,
       );
       requireValue(
@@ -54,7 +72,6 @@ export function paymentService(deps) {
         "INVALID_AMOUNT",
         "Use another payment method for zero-value carts.",
       );
-      const config = await getConfig(Number(quote.store_id));
       const { profile, expiryMinutes, checkoutPresentation } =
         newSessionSettings(config, params);
       const id = transactionId(quote, config.environment, config.methods);
@@ -106,6 +123,7 @@ export function paymentService(deps) {
         methods: config.methods,
         environment: config.environment,
         checkoutPresentation,
+        status: state,
       };
     },
     async status(token) {
@@ -114,6 +132,7 @@ export function paymentService(deps) {
         params,
         receipt.environment,
         receipt.methods,
+        await getConfig(receipt.storeId),
       );
       const result = await azupay(profile).get(receipt.requestId);
       const status = assertPaymentMatches(receipt, result, profile, false);
@@ -140,6 +159,7 @@ export function paymentService(deps) {
         params,
         receipt.environment,
         receipt.methods,
+        await getConfig(receipt.storeId),
       );
       const result = await azupay(profile).get(receipt.requestId);
       assertPaymentMatches(receipt, result, profile);

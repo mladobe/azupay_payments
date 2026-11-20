@@ -20,7 +20,10 @@ remains available. The Documentation tab contains:
 
 The Configuration tab reads and edits the same native configuration storage;
 there is no second settings database. It is **not a live payment dashboard or
-health check**, and does not fetch API keys, payment records or scheduler state.
+health check** and does not fetch payment records or scheduler state.
+Credential fields use masked password inputs and native encrypted storage.
+Adobe's configuration API returns a fixed mask instead of saved password values,
+even for blank fields. The editor never copies that mask into a credential.
 IMS tokens are not displayed, persisted or attached to external links. Links open in a new tab
 without a referrer or opener. The menu requests only `allow-popups` for those
 links. Save validates the form and calls the authenticated API directly, without
@@ -57,6 +60,56 @@ Switching to Documentation and back retains the current scope and unsaved
 draft. Save or discard before changing scope or reloading. After a failed or
 ambiguous save, editing is blocked until configuration is reloaded so that a
 possibly successful write is not mistaken for a failed one.
+
+### Sub-account credentials
+
+After deploying the matching backend, schema and admin UI, enter credentials in
+**Configuration** for the selected scope. Find the profile matching both
+**Azupay environment** and **Payment methods** (for example **UAT / PayID and
+PayTo**). The Sales-menu editor shows only the three credential fields matching
+those selections, including inherited selections and unsaved dropdown changes.
+**PayID and PayTo** shows the combined profile, not separate PayID and PayTo
+credentials. Production approval is shown only when Production is selected.
+Switch selections to configure other profiles; hidden saved values and unsaved
+edits are retained. **Save configuration** saves all pending edits together,
+including edits to a profile you have since hidden. This is display filtering in
+the Sales-menu editor, not a change to native configuration storage or the
+generic App Management form.
+
+Override and enter the selected profile's **client ID**, **SECR API key** and **DIST
+distributable key** from the same Azupay sub-account, then save. All three fields
+are password inputs, including the client ID; no reveal button is provided.
+After reload, they show **Value hidden; enter to replace**, not the saved value.
+An untouched field is not saved again. To replace inherited credentials, clear
+inheritance and enter each new value; checking inheritance restores the parent
+value without copying it. Explicitly editing a field to blank clears its override
+value, so blank all three together when returning to deployment fallback.
+
+The deployment must have a stable `AIO_COMMERCE_CONFIG_ENCRYPTION_KEY`; see
+[setup](SETUP.md#5-populate-the-ignored-secrets-file). Values are encrypted by
+Adobe's native password-field storage, with the same scope inheritance as other
+settings. They are not written into the schema or storefront bundle.
+
+A complete effective admin profile overrides the corresponding deployment
+profile. All three effective fields blank uses the deployment profile for
+backward compatibility. Partial profiles fail explicitly rather than mixing
+accounts. At a child scope, override all three fields together when changing
+sub-account; otherwise individual fields inherit normally. To remove an override,
+restore inheritance; to suppress inherited credentials, explicitly blank all
+three fields (this re-enables deployment fallback, not payment disablement).
+
+Production gates remain unchanged. Credential edits affect status checks and
+order validation as well as new sessions. Do not replace a profile's sub-account
+while it has outstanding payments: the new account may not be able to read old
+requests. Keep the original credentials available and reconcile those first.
+
+An `AZUPAY_CLIENT_MISMATCH` checkout error means Azupay rejected the submitted
+client ID for the SECR key. Confirm all three values belong to the same sub-account
+and the active store scope, environment and payment-method profile are correct.
+`AZUPAY_AMOUNT_LIMIT` identifies the account's configured amount limit;
+`AZUPAY_INVALID_REQUEST` identifies a provider request-schema rejection.
+Unknown provider failures retain the generic HTTP error. Raw provider error
+bodies and any account identifiers in them are never returned to shoppers.
 
 ### Adding websites, stores or store views
 
@@ -456,7 +509,7 @@ parity or certification; the PHP module targets a different deployment model.
 | PHP setting or feature | This ACCS/App Builder implementation |
 | --- | --- |
 | Enable/disable and customer-facing title | Supported in native scoped configuration; title, byline and logos are configurable |
-| Test/production selection and API key | UAT/production selection supported; keys deliberately remain in private deployment profiles, not browser/admin form fields |
+| Test/production selection and API key | UAT/production selection and masked, encrypted scoped credential profiles supported; private deployment profiles remain a fallback |
 | Checkout App enablement, payment options, company logo/accent | Configure Azupay's hosted Checkout App in its merchant dashboard; Commerce-side branding does not replace hosted appearance settings |
 | Payment method sort order | Native Commerce order is preserved; current ACCS OOPE API does not expose an editable numeric Azupay sort order |
 | Debug switch and local Magento log files | No merchant-facing debug toggle or PHP log files; use restricted App Builder activations and error codes without exposing payment payloads or tokens |

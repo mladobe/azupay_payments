@@ -37,7 +37,11 @@ class Element extends EventTarget {
   }
 }
 
-function fixture({ disabledTrigger = false } = {}) {
+function fixture({
+  disabledTrigger = false,
+  verifyOnOpen = false,
+  pendingCheck,
+} = {}) {
   const timers = new Map();
   const host = new EventTarget();
   host.setTimeout = (callback) => {
@@ -60,6 +64,7 @@ function fixture({ disabledTrigger = false } = {}) {
   let failure = false;
   let checks = 0;
   const redirects = [];
+  const signals = [];
   const promise = openHostedCheckout({
     checkoutUrl:
       "https://pay.example/checkout/same-session?token=public&redirectURL=https%3A%2F%2Fshop.example%2Fcheckout",
@@ -67,8 +72,11 @@ function fixture({ disabledTrigger = false } = {}) {
     doc,
     location: { assign: (url) => redirects.push(url) },
     focusTarget: trigger,
-    checkPayment: async () => {
+    verifyOnOpen,
+    checkPayment: async ({ signal }) => {
+      signals.push(signal);
       checks += 1;
+      if (pendingCheck) return pendingCheck;
       if (failure) throw new Error("Provider unavailable");
       return paid;
     },
@@ -91,6 +99,7 @@ function fixture({ disabledTrigger = false } = {}) {
     help,
     timers,
     redirects,
+    signals,
     trigger,
     checks: () => checks,
     paid: () => {
@@ -110,6 +119,43 @@ function fixture({ disabledTrigger = false } = {}) {
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("accessible hosted payment modal", () => {
+  it("loads the iframe while initial verification is pending and aborts that read on close", async () => {
+    const check = Promise.withResolvers();
+    const f = fixture({ verifyOnOpen: true, pendingCheck: check.promise });
+    assert.equal(f.dialog.open, true);
+    assert.match(f.frame.src, /type=iframe/);
+    assert.equal(f.checks(), 1);
+    assert.equal(f.signals[0].aborted, false);
+    assert.equal(f.timers.size, 0);
+    f.close.click();
+    assert.deepEqual(await f.promise, { paid: false, redirected: false });
+    assert.equal(f.signals[0].aborted, true);
+    check.resolve(true);
+    await settle();
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.dialog.isConnected, false);
+  });
+  it("pauses automatic checks in hidden tabs and verifies on return without duplicate requests", async () => {
+    const f = fixture();
+    f.doc.visibilityState = "hidden";
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(f.timers.size, 0);
+    f.messageEvent("https://pay.example", f.frame.contentWindow, {
+      EventType: "PaymentRequest",
+    });
+    assert.equal(f.checks(), 0);
+    f.doc.visibilityState = "visible";
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(f.checks(), 1);
+    await settle();
+    assert.equal(f.timers.size, 1);
+    f.close.click();
+    await f.promise;
+    f.doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(f.checks(), 1);
+    assert.equal(f.timers.size, 0);
+  });
   it("uses documented iframe mode, removes return navigation and restores focus/scroll on Escape", async () => {
     const f = fixture();
     const url = new URL(f.frame.src);

@@ -4,6 +4,7 @@ import {
   azupayButtonLabel,
   guardAzupayPlaceOrder,
   paymentActionBase,
+  setupAzupayBranding,
 } from "../storefront/eds.js";
 
 function method(
@@ -17,6 +18,8 @@ function method(
     },
   };
 }
+
+let fixtureId = 0;
 
 function fixture() {
   let stored = null;
@@ -52,7 +55,7 @@ function fixture() {
             };
       return { data: { setPaymentMethodOnCart: { cart: {} } } };
     },
-    storeCode: "another_store",
+    storeCode: `another_store_${++fixtureId}`,
     authorization: () => "Bearer test-customer-token",
     returnUrl: "https://another-store.example/au/custom-checkout",
     confirmedOrder: () => confirmed,
@@ -71,6 +74,7 @@ function fixture() {
             ? {
                 receipt: "test-signed-receipt",
                 checkoutUrl: "https://pay.uat.apps.azupay.com.au/test",
+                status: "WAITING",
               }
             : { paid, status: paid ? "COMPLETE" : "WAITING" },
       };
@@ -97,14 +101,129 @@ function fixture() {
     failOrder: () => {
       failOrder = true;
     },
-    configError: () => {
-      configError = true;
+    configError: (value = true) => {
+      configError = value;
     },
   };
 }
 const request = { cartId: "existing-cart", code: "azupay" };
 
 describe("portable Azupay EDS adapter", () => {
+  it("reuses branding's validated metadata on click, expires it and retries failed lookups", async (t) => {
+    const f = fixture();
+    let clock = Date.now();
+    t.mock.method(Date, "now", () => clock);
+    let hook;
+    setupAzupayBranding(
+      {
+        addAfterHook: (callback) => {
+          hook = callback;
+        },
+        getFetchGraphQlHeader: () => f.options.storeCode,
+        fetchGraphQl: (query, { variables }) =>
+          f.options.graphql(query, variables),
+      },
+      {
+        fetcher: async () => ({
+          ok: true,
+          json: async () => ({
+            title: "Pay by Bank",
+            byline: "",
+            logos: [],
+          }),
+        }),
+      },
+    );
+    await hook(
+      {},
+      {
+        data: {
+          cart: {
+            id: request.cartId,
+            available_payment_methods: [{ code: "azupay" }],
+          },
+        },
+      },
+    );
+    const discoveries = () =>
+      f.calls.filter((call) =>
+        call.query?.includes("AzupayPaymentConfiguration"),
+      ).length;
+    assert.equal(discoveries(), 1);
+    const handler = f.handler();
+    await handler(request);
+    await handler(request);
+    assert.equal(discoveries(), 1);
+    clock += 60001;
+    f.configError();
+    await assert.rejects(handler(request), /configuration/);
+    assert.equal(discoveries(), 2);
+    f.configError(false);
+    await handler(request);
+    assert.equal(discoveries(), 3);
+    await guardAzupayPlaceOrder(async () => {}, {
+      ...f.options,
+      storeCode: "different_store",
+    })(request);
+    assert.equal(discoveries(), 4);
+    await assert.rejects(
+      handler({ ...request, cartId: "different-cart" }),
+      /Another cart/,
+    );
+    assert.equal(discoveries(), 5);
+  });
+  it("shares in-flight discovery and invalidates it when Commerce removes the payment method", async () => {
+    const f = fixture();
+    const discovery = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    let reads = 0;
+    let hook;
+    setupAzupayBranding(
+      {
+        addAfterHook: (callback) => {
+          hook = callback;
+        },
+        getFetchGraphQlHeader: () => f.options.storeCode,
+        fetchGraphQl: async () => {
+          reads += 1;
+          started.resolve();
+          return discovery.promise;
+        },
+      },
+      {
+        fetcher: async () => ({
+          ok: true,
+          json: async () => ({ title: "Pay", byline: "", logos: [] }),
+        }),
+      },
+    );
+    const response = {
+      data: {
+        cart: {
+          id: request.cartId,
+          available_payment_methods: [{ code: "azupay" }],
+        },
+      },
+    };
+    const first = hook({}, response);
+    const second = hook({}, response);
+    await started.promise;
+    assert.equal(reads, 1);
+    discovery.resolve({
+      data: { cart: { available_payment_methods: [method()] } },
+    });
+    await Promise.all([first, second]);
+    await hook(
+      {},
+      {
+        data: {
+          cart: { id: request.cartId, available_payment_methods: [] },
+        },
+      },
+    );
+    f.configError();
+    await assert.rejects(f.handler()(request), /configuration/);
+  });
   it("labels a returning session as order completion without claiming it is paid", async () => {
     const f = fixture();
     assert.equal(azupayButtonLabel(f.storage), "Pay by Bank");
@@ -137,9 +256,15 @@ describe("portable Azupay EDS adapter", () => {
       selector === "[data-azupay-order-label]" ? label : query(selector);
     f.options.block.querySelectorAll = () => [label];
     let opened = 0;
-    f.options.presentCheckout = async ({ checkPayment, focusTarget }) => {
+    f.options.presentCheckout = async ({
+      checkPayment,
+      focusTarget,
+      verifyOnOpen,
+    }) => {
       assert.equal(focusTarget, trigger);
       opened += 1;
+      if (verifyOnOpen && (await checkPayment()))
+        return { paid: true, redirected: false };
       assert.equal(await checkPayment(), false);
       f.paid();
       assert.equal(await checkPayment(), true);
@@ -155,7 +280,7 @@ describe("portable Azupay EDS adapter", () => {
     assert.ok(f.saved());
     await handler(request);
     assert.equal(f.calls.filter((call) => call.kind === "native").length, 1);
-    assert.equal(opened, 1);
+    assert.equal(opened, 2);
     assert.equal(f.saved(), null);
   });
   it("reopens the same modal after closing, retains receipts on modal failure and rejects invalid status", async () => {
@@ -176,7 +301,12 @@ describe("portable Azupay EDS adapter", () => {
       };
     };
     const urls = [];
-    f.options.presentCheckout = async ({ checkoutUrl }) => {
+    f.options.presentCheckout = async ({
+      checkoutUrl,
+      verifyOnOpen,
+      checkPayment,
+    }) => {
+      if (verifyOnOpen) await checkPayment();
       urls.push(checkoutUrl);
       return { paid: false, redirected: false };
     };
@@ -225,9 +355,14 @@ describe("portable Azupay EDS adapter", () => {
     assert.deepEqual(JSON.parse(create.request.body), {
       cartId: request.cartId,
       returnUrl: f.options.returnUrl,
-      storeCode: "another_store",
+      storeCode: f.options.storeCode,
     });
     assert.ok(!f.saved().includes("test-customer-token"));
+    assert.equal(
+      f.calls.filter((call) => call.url?.endsWith("payment-status")).length,
+      0,
+    );
+    await f.handler()(request);
     const statusCall = f.calls.find((call) =>
       call.url?.endsWith("payment-status"),
     );

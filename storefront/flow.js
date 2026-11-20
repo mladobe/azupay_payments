@@ -56,7 +56,7 @@ export function hostedCheckout({
     return saved;
   }
 
-  async function post(action, body) {
+  async function post(action, body, { signal } = {}) {
     const token = action === "create-session" ? await authorization() : null;
     const response = await fetcher(
       `${base.href.replace(/\/$/, "")}/${action}`,
@@ -69,7 +69,9 @@ export function hostedCheckout({
         body: JSON.stringify(body),
         credentials: "omit",
         cache: "no-store",
-        signal: AbortSignal.timeout(60000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+          : AbortSignal.timeout(60000),
       },
     );
     const result = await response.json();
@@ -80,8 +82,12 @@ export function hostedCheckout({
     return result;
   }
 
-  async function paymentStatus(saved) {
-    const status = await post("payment-status", { receipt: saved.receipt });
+  async function paymentStatus(saved, options) {
+    const status = await post(
+      "payment-status",
+      { receipt: saved.receipt },
+      options,
+    );
     if (
       (status.status === "COMPLETE" && status.paid === true) ||
       (status.status === "WAITING" && status.paid === false)
@@ -92,6 +98,19 @@ export function hostedCheckout({
     );
   }
 
+  async function complete(saved) {
+    const order = await completePayment({
+      code: "azupay",
+      additional_data: [{ key: "azupay_receipt", value: saved.receipt }],
+    });
+    if (!order)
+      throw new Error(
+        "The order was not confirmed. Contact support; do not pay again.",
+      );
+    storage.removeItem(STORAGE_KEY);
+    return { status: "COMPLETE", order };
+  }
+
   return {
     hasSession: () => savedSession() !== null,
     async run({ redirect = true, present = true } = {}) {
@@ -99,44 +118,46 @@ export function hostedCheckout({
       busy = true;
       try {
         let saved = savedSession();
+        let initialStatus;
         if (!saved) {
-          const session = await post("create-session", {
+          const { status, ...session } = await post("create-session", {
             cartId,
             returnUrl: returnPage.href,
             ...(storeCode ? { storeCode } : {}),
           });
           saved = { ...session, cartId };
           storage.setItem(STORAGE_KEY, JSON.stringify(saved));
+          // Only the fresh server response can skip a reread, never saved browser state.
+          if (status === "WAITING")
+            initialStatus = { status: "WAITING", paid: false };
         }
         const presentation = saved.checkoutPresentation ?? "redirect";
         if (!["redirect", "modal"].includes(presentation))
           throw new Error("The saved checkout experience is invalid.");
-        const status = await paymentStatus(saved);
-        if (status.status === "COMPLETE" && status.paid === true) {
-          const order = await completePayment({
-            code: "azupay",
-            additional_data: [{ key: "azupay_receipt", value: saved.receipt }],
-          });
-          if (!order)
-            throw new Error(
-              "The order was not confirmed. Contact support; do not pay again.",
-            );
-          storage.removeItem(STORAGE_KEY);
-          return { status: "COMPLETE", order };
-        }
         if (presentation === "modal" && present) {
+          let firstCheck = true;
+          let initiallyPaid = false;
           const result = await presentCheckout({
             checkoutUrl: saved.checkoutUrl,
             location,
             focusTarget,
-            checkPayment: async () => (await paymentStatus(saved)).paid,
+            verifyOnOpen: !initialStatus,
+            checkPayment: async (options) => {
+              const status = await paymentStatus(saved, options);
+              if (firstCheck && !initialStatus) initiallyPaid = status.paid;
+              firstCheck = false;
+              return status.paid;
+            },
           });
+          if (result.paid && initiallyPaid) return await complete(saved);
           return {
             status: result.paid ? "AWAITING_ORDER" : "WAITING",
             redirected: result.redirected,
             modal: true,
           };
         }
+        const status = initialStatus ?? (await paymentStatus(saved));
+        if (status.paid) return await complete(saved);
         if (redirect) {
           const checkout = new URL(saved.checkoutUrl);
           if (

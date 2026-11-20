@@ -7,6 +7,7 @@ export function openHostedCheckout({
   host = window,
   doc = document,
   focusTarget,
+  verifyOnOpen = false,
 }) {
   const fullPage = new URL(checkoutUrl);
   if (fullPage.protocol !== "https:" || fullPage.username || fullPage.password)
@@ -94,6 +95,7 @@ export function openHostedCheckout({
   const previousOverflow = doc.body.style.overflow;
 
   return new Promise((resolve, reject) => {
+    const verification = new AbortController();
     let finished = false;
     let checking = false;
     let timer;
@@ -102,9 +104,11 @@ export function openHostedCheckout({
     function finish(result, error) {
       if (finished) return;
       finished = true;
+      verification.abort();
       host.clearTimeout(timer);
       host.removeEventListener("message", onMessage);
       doc.removeEventListener("securitypolicyviolation", onPolicyViolation);
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
       dialog.removeEventListener("close", onClose);
       if (dialog.open) dialog.close();
       dialog.remove();
@@ -136,7 +140,8 @@ export function openHostedCheckout({
         unavailable();
     }
     function schedule() {
-      if (!finished && checks < 60)
+      host.clearTimeout(timer);
+      if (!finished && checks < 60 && doc.visibilityState !== "hidden")
         timer = host.setTimeout(() => void verify(), 5000);
     }
     async function verify() {
@@ -147,7 +152,7 @@ export function openHostedCheckout({
       host.clearTimeout(timer);
       checks += 1;
       try {
-        const paid = await checkPayment();
+        const paid = await checkPayment({ signal: verification.signal });
         if (finished) return;
         if (paid) {
           finish({ paid: true, redirected: false });
@@ -175,6 +180,8 @@ export function openHostedCheckout({
     }
     function onMessage(event) {
       if (
+        doc.visibilityState !== "hidden" &&
+        checks < 60 &&
         event.origin === embedded.origin &&
         event.source === frame.contentWindow &&
         event.data?.EventType === "PaymentRequest" &&
@@ -182,6 +189,14 @@ export function openHostedCheckout({
       )
         // Provider messages only request an authenticated server status check.
         void verify();
+    }
+    function onVisibilityChange() {
+      host.clearTimeout(timer);
+      if (checking) return;
+      if (doc.visibilityState !== "hidden" && checks < 60) {
+        if (Date.now() - lastCheck >= 5000) void verify();
+        else schedule();
+      }
     }
     function onClose() {
       finish({ paid: false, redirected: false });
@@ -228,7 +243,9 @@ export function openHostedCheckout({
         redirect.focus();
       }
       doc.addEventListener("securitypolicyviolation", onPolicyViolation);
-      schedule();
+      doc.addEventListener("visibilitychange", onVisibilityChange);
+      if (verifyOnOpen) void verify();
+      else schedule();
     } catch (error) {
       finish(null, error);
     }

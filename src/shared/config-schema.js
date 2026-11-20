@@ -49,6 +49,22 @@ export const configSchema = [
     description:
       "For real payments, confirm Azupay has approved production, PayTo is enabled where needed, and the selected profile has passed your UAT checklist. Also enable the deployment-level production gate.",
   },
+  ...["uat", "production"].flatMap((environment) =>
+    ["payid", "payto", "both"].flatMap((methods) =>
+      [
+        ["CLIENT_ID", "client ID"],
+        ["API_KEY", "SECR API key"],
+        ["DISTRIBUTABLE_KEY", "DIST distributable key"],
+      ].map(([suffix, label]) => ({
+        name: `AZUPAY_${environment.toUpperCase()}_${methods.toUpperCase()}_${suffix}`,
+        label: `${environment === "uat" ? "UAT" : "Production"} / ${methods === "both" ? "PayID and PayTo" : methods === "payid" ? "PayID" : "PayTo"} ${label}`,
+        type: "password",
+        default: "",
+        description:
+          "Masked and encrypted in native configuration. Enter all three credentials from the same Azupay sub-account for this profile. They override deployment credentials only for this environment and payment-method selection. Leave all three blank to use the deployment profile. Inherited values follow the selected scope.",
+      })),
+    ),
+  ),
   {
     name: "expiryMinutes",
     label: "Payment request expiry (minutes)",

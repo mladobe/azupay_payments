@@ -54,7 +54,7 @@ export function normalizePaymentConfig(config) {
   return normalized;
 }
 
-export function selectProfile(params, environment, methods) {
+export function selectProfile(params, environment, methods, config = {}) {
   requireValue(
     profileChoices.environment.includes(environment) &&
       profileChoices.methods.includes(methods),
@@ -68,20 +68,42 @@ export function selectProfile(params, environment, methods) {
     503,
   );
   const prefix = `AZUPAY_${environment.toUpperCase()}_${methods.toUpperCase()}`;
-  const clientId = params[`${prefix}_CLIENT_ID`];
-  const apiKey = params[`${prefix}_API_KEY`];
+  const credentials = ["CLIENT_ID", "API_KEY", "DISTRIBUTABLE_KEY"].some(
+    (suffix) => {
+      const value = config[`${prefix}_${suffix}`];
+      return value !== undefined && value !== "";
+    },
+  )
+    ? config
+    : params;
+  const clientId = credentials[`${prefix}_CLIENT_ID`];
+  const apiKey = credentials[`${prefix}_API_KEY`];
+  const distributableKey = credentials[`${prefix}_DISTRIBUTABLE_KEY`];
   requireValue(
     typeof clientId === "string" &&
       clientId.trim().length > 0 &&
+      !/^\*+$/.test(clientId) &&
       typeof apiKey === "string" &&
-      apiKey.trim().length > 0,
+      apiKey.trim().length > 0 &&
+      typeof distributableKey === "string" &&
+      distributableKey.trim().length > 0,
     "PROFILE_NOT_CONFIGURED",
-    "The selected Azupay credential profile is not configured. Contact the store administrator.",
+    "Configure the selected Azupay client ID, SECR API key and DIST distributable key. Contact the store administrator.",
+    503,
+  );
+  requireValue(
+    apiKey.startsWith("SECR") &&
+      apiKey === apiKey.trim() &&
+      distributableKey.startsWith("DIST") &&
+      distributableKey === distributableKey.trim(),
+    "INVALID_PROFILE_CREDENTIALS",
+    "The selected Azupay profile requires a SECR API key for creation and a DIST distributable key for reads, without surrounding whitespace.",
     503,
   );
   return {
     clientId,
     apiKey,
+    distributableKey,
     baseUrl:
       environment === "uat"
         ? "https://api-uat.azupay.com.au/v1"
@@ -115,7 +137,7 @@ export function newSessionSettings(config, params) {
     503,
   );
   return {
-    profile: selectProfile(params, config.environment, config.methods),
+    profile: selectProfile(params, config.environment, config.methods, config),
     expiryMinutes: Number(expiry),
     checkoutPresentation: presentation,
   };

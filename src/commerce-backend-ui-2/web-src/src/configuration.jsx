@@ -7,6 +7,7 @@ import {
   configurationModel,
   configurationPatch,
   flattenScopes,
+  visibleConfigurationFields,
 } from "./config-client.js";
 
 const limits = {
@@ -71,13 +72,28 @@ function ConfigurationField({ field, draft, disabled, update }) {
         <input
           {...common}
           type={
-            field.name === "expiryMinutes"
-              ? "number"
-              : field.name.endsWith("Url")
-                ? "url"
-                : "text"
+            field.type === "password"
+              ? "password"
+              : field.name === "expiryMinutes"
+                ? "number"
+                : field.name.endsWith("Url")
+                  ? "url"
+                  : "text"
           }
-          pattern={field.name.endsWith("Url") ? "https://.*" : undefined}
+          autoComplete={field.type === "password" ? "new-password" : undefined}
+          spellCheck={field.type === "password" ? false : undefined}
+          placeholder={
+            field.type === "password"
+              ? "Value hidden; enter to replace"
+              : undefined
+          }
+          pattern={
+            field.type === "password"
+              ? "(?!\\*+$).*"
+              : field.name.endsWith("Url")
+                ? "https://.*"
+                : undefined
+          }
           required={field.name === "expiryMinutes"}
           min={field.name === "expiryMinutes" ? 5 : undefined}
           max={field.name === "expiryMinutes" ? 120 : undefined}
@@ -337,7 +353,15 @@ export function Configuration({ client }) {
       <h2 id="configuration-heading">Configuration</h2>
       <p>
         These are the same scoped settings used by App Management and payment
-        processing. No API keys are stored in this form.
+        processing. Credential fields are masked and encrypted in native
+        configuration. Enter the matching client ID, SECR API key and DIST
+        distributable key for your Azupay sub-account.
+      </p>
+      <p className="field-help">
+        Only credentials for the selected environment and payment methods are
+        shown. Other profiles are hidden, not cleared. Switch selections to
+        configure UAT, Production or another payment profile. Unsaved edits are
+        kept when switching, and Save configuration saves them together.
       </p>
       <p className="notice">
         Payment order is supplied by Commerce. This app does not reorder other
@@ -440,7 +464,7 @@ export function Configuration({ client }) {
           }}
         >
           <div className="configuration-grid">
-            {fields.map((field) => (
+            {visibleConfigurationFields(fields, effective).map((field) => (
               <ConfigurationField
                 key={field.name}
                 field={field}

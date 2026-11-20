@@ -6,6 +6,7 @@ function fixture({
   capture = true,
   authorized = true,
   errorMessage = "Not your cart",
+  measure,
 } = {}) {
   const records = new Map();
   const requests = [];
@@ -33,6 +34,7 @@ function fixture({
     },
     getState: async () => state,
     logError: (code) => errors.push(code),
+    measure,
     fetcher: async (url, options) => {
       const body = JSON.parse(options.body);
       requests.push({ url: url.href, ...options, body });
@@ -69,7 +71,13 @@ function fixture({
 
 describe("SaaS owned-cart to native-quote binding", () => {
   it("uses shopper-scoped GraphQL, two committed marker saves and native REST quote lookup", async () => {
-    const f = fixture();
+    const stages = [];
+    const f = fixture({
+      measure: async (name, operation) => {
+        stages.push(name);
+        return operation();
+      },
+    });
     const result = await f.context.getQuote("masked-cart-id", {
       storeCode: "default",
       authorization: "Bearer test-customer-token",
@@ -77,6 +85,14 @@ describe("SaaS owned-cart to native-quote binding", () => {
     assert.equal(result.id, 42);
     assert.deepEqual(f.paths, ["carts/42", "carts/42", "carts/42"]);
     assert.equal(f.requests.length, 3);
+    assert.deepEqual(stages, [
+      "cart_ownership",
+      "cart_state_write",
+      "cart_bind_first",
+      "cart_bind_commit",
+      "cart_state_read",
+      "commerce_quote",
+    ]);
     assert.ok(
       f.requests.every(
         (request) =>

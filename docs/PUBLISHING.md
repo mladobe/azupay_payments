@@ -74,6 +74,9 @@ removing them from a commit.
 Private `.env`, `.aio`, arbitrary workspace exports, onboarding notes, logs,
 customer data and payment receipts must never be staged. Build ZIPs/tarballs
 belong in approved release attachments, not the source tree.
+Local VS Code settings are ignored, and formatting excludes those settings and
+the private Runtime credential cache. Do not reformat credential caches or add
+them to source to make a local check pass.
 
 ## 3. Initialize and inspect the source repository
 
@@ -209,3 +212,21 @@ Before production, complete [operations acceptance](OPERATIONS.md#production-rel
 including actual bank/mobile/PayTo journeys, webhook availability and invoice
 monitoring. On rollback, stop new sessions while preserving verification of
 existing payments. Do not rotate signing keys or remove profiles casually.
+
+### 0.1.15 rollout verification
+
+| Surface | Required verification |
+| --- | --- |
+| GitHub source | Intended commit exists on the remote branch; no private deployment files, local IDE settings, HARs or build archives were committed |
+| App Builder actions | Correct namespace, refreshed action revisions and successful deployment/upgrade hooks; unauthorized admin configuration remains blocked |
+| Credential configuration | Existing encryption/signing keys preserved; complete client ID, SECR and DIST profile available for outstanding payments as well as new sessions |
+| Admin UI | Refreshed assets show three credentials for the selected environment/payment methods, including the combined profile; hidden edits and inheritance survive selection changes |
+| Merchant storefront | Separately upgrade the hash-verified installer outputs to 0.1.15 and publish through the merchant's Code Sync workflow |
+| Checkout behavior | Eligible UAT creation, saved iframe/status overlap, close/reopen, hidden-tab resume and final order confirmation verified without duplicate payment creation |
+
+Use the [loading measurements](OPERATIONS.md#full-checkout-and-iframe-waterfall)
+to compare cold/warm requests, not as a claim of deployed performance or bank
+certification. CLI exit status alone is not deployment evidence: inspect the
+live action metadata and the actually served admin entrypoint/assets.
+Publishing source to an existing GitHub repository does not remove the licence
+gate or authorize uploading release assets.

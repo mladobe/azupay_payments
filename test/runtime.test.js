@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
+import { build } from "esbuild";
 import { parse } from "yaml";
 import config from "../app.commerce.config.js";
 import packageJson from "../package.json" with { type: "json" };
@@ -9,10 +10,99 @@ import { main as paymentStatus } from "../src/commerce-extensibility-1/actions/p
 import { main as validatePayment } from "../src/commerce-extensibility-1/actions/validate-payment/index.js";
 import { publicRequest, validateReturnUrl } from "../src/shared/http.js";
 import { commerceAdapter } from "../src/shared/runtime.js";
+import { requestTimings } from "../src/shared/timing.js";
 import { checkoutCompletion } from "../storefront/commerce.js";
 
 it("uses one package/App Builder release version", () => {
   assert.equal(config.metadata.version, packageJson.version);
+});
+
+it("initializes configuration for status without creating or authenticating a Commerce client", async () => {
+  const bundle = await build({
+    entryPoints: [
+      new URL("../src/shared/runtime.js", import.meta.url).pathname,
+    ],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    write: false,
+    plugins: [
+      {
+        name: "stub-commerce-dependencies",
+        setup(builder) {
+          builder.onResolve({ filter: /^@adobe\// }, ({ path }) => ({
+            path,
+            namespace: "status-dependency",
+          }));
+          builder.onLoad(
+            { filter: /.*/, namespace: "status-dependency" },
+            ({ path }) => ({
+              contents: {
+                "@adobe/aio-commerce-lib-app": `
+                  export function getCommerceClient() {
+                    throw new Error("Commerce client must not initialize");
+                  }
+                `,
+                "@adobe/aio-commerce-lib-config": `
+                  export function initialize() {}
+                  export const byStoreViewId = (id) => id;
+                  export async function getConfiguration(id) {
+                    if (id !== 7) throw new Error("Wrong store");
+                    return { config: [
+                      { name: "enabled", value: true },
+                      { name: "environment", value: "uat" },
+                      { name: "methods", value: "both" },
+                    ] };
+                  }
+                `,
+                "@adobe/aio-commerce-sdk/auth": `
+                  export function resolveImsAuthParams() {
+                    throw new Error("Commerce auth must not initialize");
+                  }
+                `,
+                "@adobe/aio-lib-state": "export default {};",
+              }[path],
+              loader: "js",
+            }),
+          );
+        },
+      },
+    ],
+  });
+  const { runtimeDependencies } = await import(
+    `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
+  );
+  const deps = await runtimeDependencies({}, { requireCommerce: false });
+  assert.equal(deps.commerce, undefined);
+  assert.equal(deps.cartContext, undefined);
+  assert.equal((await deps.getConfig(7)).enabled, true);
+  await assert.rejects(runtimeDependencies({}), /Commerce auth/);
+});
+
+it("reports cumulative stage timings on success and failure without recording operation data", async (t) => {
+  let clock = 0;
+  const timings = requestTimings(() => clock);
+  const output = [];
+  t.mock.method(console, "info", (message) => output.push(message));
+  const result = await timings.measure("commerce_quote", async () => {
+    clock += 4;
+    return { privateValue: "must-not-be-logged" };
+  });
+  assert.equal(result.privateValue, "must-not-be-logged");
+  const failure = new Error("private-upstream-error");
+  await assert.rejects(
+    timings.measure("commerce_quote", async () => {
+      clock += 3;
+      throw failure;
+    }),
+    (error) => error === failure,
+  );
+  assert.equal(timings.header(), "commerce_quote;dur=7.0, total;dur=7.0");
+  timings.report();
+  assert.deepEqual(JSON.parse(output[0]), {
+    code: "CHECKOUT_TIMING",
+    durationsMs: { commerce_quote: 7, total: 7 },
+  });
 });
 
 describe("public HTTP boundaries", () => {
@@ -41,12 +131,72 @@ describe("public HTTP boundaries", () => {
       const preflight = await main({ ...params, __ow_method: "options" });
       assert.equal(preflight.statusCode, 204);
       assert.equal(preflight.headers["cache-control"], "no-store");
+      assert.equal(preflight.headers["access-control-max-age"], "600");
     }
   });
   it("rejects wrong method before looking up Commerce", async () => {
     const response = await createSession({ ...params, __ow_method: "get" });
     assert.equal(response.statusCode, 405);
     assert.equal(response.body.error, "METHOD_NOT_ALLOWED");
+  });
+  it("reports payment-status timings on success and provider failure without exposing operation data", async (t) => {
+    const output = [];
+    t.mock.method(console, "info", (message) => output.push(message));
+    const bundle = await build({
+      entryPoints: [
+        new URL(
+          "../src/commerce-extensibility-1/actions/payment-status/index.js",
+          import.meta.url,
+        ).pathname,
+      ],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      write: false,
+      plugins: [
+        {
+          name: "stub-status-runtime",
+          setup(builder) {
+            builder.onLoad({ filter: /[/\\]shared[/\\]runtime\.js$/ }, () => ({
+              contents: `
+                export function logError() {}
+                export async function runtimeService(params, { measure, requireCommerce }) {
+                  if (requireCommerce !== false) throw new Error("Unnecessary Commerce setup");
+                  return {
+                    status: () => measure("azupay_read", async () => {
+                      if (params.fail) throw new Error("private-provider-body");
+                      return { paid: false, status: "WAITING" };
+                    }),
+                  };
+                }
+              `,
+              loader: "js",
+            }));
+          },
+        },
+      ],
+    });
+    const { main } = await import(
+      `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
+    );
+    for (const fail of [false, true]) {
+      const response = await main({ ...params, fail });
+      assert.equal(response.statusCode, fail ? 500 : 200);
+      assert.match(
+        response.headers["server-timing"],
+        /^azupay_read;dur=\d+\.\d, total;dur=\d+\.\d$/,
+      );
+      assert.doesNotMatch(JSON.stringify(response), /private-provider-body/);
+    }
+    assert.equal(output.length, 2);
+    for (const message of output) {
+      const entry = JSON.parse(message);
+      assert.equal(entry.code, "CHECKOUT_TIMING");
+      assert.deepEqual(Object.keys(entry.durationsMs), [
+        "azupay_read",
+        "total",
+      ]);
+    }
   });
   it("rejects off-origin, credentialed and query-bearing return URLs", () => {
     assert.equal(
@@ -242,10 +392,16 @@ describe("configuration and deployment contracts", () => {
         .options.map((option) => option.value),
       ["payid", "payto", "both"],
     );
-    assert.equal(
-      fields.some((field) => field.type === "password"),
-      false,
-    );
+    for (const environment of ["UAT", "PRODUCTION"])
+      for (const methods of ["PAYID", "PAYTO", "BOTH"])
+        for (const suffix of ["CLIENT_ID", "API_KEY", "DISTRIBUTABLE_KEY"]) {
+          const field = fields.find(
+            (entry) =>
+              entry.name === `AZUPAY_${environment}_${methods}_${suffix}`,
+          );
+          assert.equal(field.type, "password");
+          assert.equal(field.default, "");
+        }
   });
   it("declares required SaaS payment binding fields and the correct availability payload", () => {
     const validation = config.webhooks.find(
@@ -307,6 +463,15 @@ describe("configuration and deployment contracts", () => {
     );
     for (const key of Object.keys(payment.inputs)) {
       assert.ok(env.includes(`${key}=`), `${key} needs an example`);
+    }
+    for (const environment of ["UAT", "PRODUCTION"]) {
+      for (const methods of ["PAYID", "PAYTO", "BOTH"]) {
+        const prefix = `AZUPAY_${environment}_${methods}`;
+        for (const suffix of ["CLIENT_ID", "API_KEY", "DISTRIBUTABLE_KEY"]) {
+          const key = `${prefix}_${suffix}`;
+          assert.equal(payment.inputs[key], `$${key}`);
+        }
+      }
     }
     const app = parse(
       await readFile(new URL("../app.config.yaml", import.meta.url), "utf8"),

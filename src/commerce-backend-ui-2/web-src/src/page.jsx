@@ -132,8 +132,9 @@ export function AdminPage({ connected, client = null, connectionError = "" }) {
               Apps &gt; App Management &gt; {DEFAULT_TITLE} &gt; Configure
             </strong>
             . That separate Experience Cloud page does not include the Commerce
-            navigation. API keys belong in private App Builder deployment
-            configuration, never in this page or storefront code.
+            navigation. Enter sub-account credentials in the Configuration tab's
+            masked fields, or keep using private deployment profiles. Never
+            place API keys in storefront code.
           </p>
           <ExternalLink href={`${guide}README.md`}>
             Installation and configuration guide

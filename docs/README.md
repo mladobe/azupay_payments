@@ -51,8 +51,8 @@ Have the following ready:
 - An ACCS tenant and an Adobe organization entitled to App Builder/Runtime.
 - Adobe Developer access and Commerce Admin permission to manage applications.
 - A merchant-owned storefront repository and an authorized publication process.
-- Azupay UAT onboarding, a client ID, a least-privilege SECR API key with
-  PaymentRequest create/read access, hosted checkout enabled, and confirmed
+- Azupay UAT onboarding, a client ID, a SECR key for PaymentRequest creation and
+  matching DIST key for reads with least-privilege access, hosted checkout enabled, and confirmed
   checkout hostnames.
 - One-off PayTo approval if offering PayTo. Selecting PayTo in Commerce does
   not provision it with Azupay.
@@ -134,13 +134,18 @@ normal deployments. Never paste it into issues or commit it.
 | Setting | What to supply |
 | --- | --- |
 | `AIO_runtime_*` and `AIO_COMMERCE_AUTH_IMS_*` | Values from the selected Adobe workspace/OAuth credential |
-| `AZUPAY_UAT_PAYID_*`, `AZUPAY_UAT_PAYTO_*` or `AZUPAY_UAT_BOTH_*` | Provisioned client ID and SECR key for the desired hosted experience |
+| `AZUPAY_UAT_PAYID_*`, `AZUPAY_UAT_PAYTO_*` or `AZUPAY_UAT_BOTH_*` | Provisioned `CLIENT_ID`, SECR `API_KEY` for creation and matching DIST `DISTRIBUTABLE_KEY` for reads |
 | `AZUPAY_STOREFRONT_ORIGINS` | Exact HTTPS UAT/preview origins; no wildcard, path or trailing slash |
 | `AZUPAY_CHECKOUT_HOSTS` | Exact provider checkout hostnames confirmed by Azupay |
 | `AZUPAY_ALLOW_PRODUCTION` | Keep `false` during UAT |
 
-Unused profiles should remain empty. No private key belongs in Commerce
-business configuration, EDS JavaScript, API Mesh shopper responses or screenshots.
+Add `DISTRIBUTABLE_KEY` when upgrading existing profiles, including those used
+by outstanding orders, then rebuild and deploy. Alternatively, provision a
+stable `AIO_COMMERCE_CONFIG_ENCRYPTION_KEY` with
+`npx aio-commerce-lib-config encryption setup` and enter complete profiles in
+the [masked, encrypted admin fields](ADMIN.md#sub-account-credentials).
+Unused profiles should remain empty. No private key belongs in ordinary text
+settings, EDS JavaScript, API Mesh shopper responses or screenshots.
 See [private configuration](SETUP.md#5-populate-the-ignored-secrets-file).
 
 **Checkpoint:** the selected profile is populated, production is blocked and
@@ -166,6 +171,29 @@ timer and rule. An action-only deployment will not create a missing schedule.
 Never deploy the repository's GitHub CI job directly into a production tenant.
 
 **Checkpoint:** actions were actually deployed in the intended namespace.
+
+### Updating to 0.1.15
+
+Deploy all App Builder extensions together for the encrypted credential schema,
+backend credential handling, checkout timings and filtered Sales-menu editor.
+Keep the existing signing secret and configuration encryption key unchanged.
+Do not enable real-money payments merely because the Developer Console workspace
+is named Production; the configured UAT/production payment profile and production
+approval gates still apply.
+
+After deployment, hard-refresh Commerce Admin. Select the intended scope,
+environment and payment methods: the Sales-menu editor should show only the
+matching client ID, SECR key and DIST key. Switching selections retains hidden
+saved values and unsaved edits; saving includes all pending profile edits.
+Existing generic App Management forms are not dynamically filtered.
+
+The checkout-loading improvements also require the separately upgraded
+[0.1.15 merchant browser bundle](STOREFRONT.md#upgrade-an-unchanged-010-through-0114-installation).
+An App Builder deployment or GitHub source push does not update the merchant's
+storefront repository or AEM Code Sync publication. Until that separate upgrade,
+the existing storefront remains compatible but keeps its previous loading flow.
+Verify both fresh UAT checkout and saved-session resume after publishing the
+storefront; do not clear paid sessions just to measure performance.
 
 ## Associate and install in Commerce
 
@@ -285,7 +313,7 @@ display. The 0.1.11 schema/admin cleanup does not change that browser bundle or
 require a reinstall. Older bundles need the reviewed upgrade for the popover;
 Version 0.1.12 does require upgrading and publishing the storefront for
 white-label copy, selector branding and simplified modal controls;
-see [storefront version compatibility](STOREFRONT.md#upgrade-an-unchanged-010-through-0113-installation).
+see [storefront version compatibility](STOREFRONT.md#upgrade-an-unchanged-010-through-0114-installation).
 
 **App Builder deployment does not publish the merchant's storefront.** The normal
 EDS installation returns to the same checkout path; no new CMS return page is

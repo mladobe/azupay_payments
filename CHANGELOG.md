@@ -4,6 +4,41 @@ Changes are grouped by implementation version. These entries describe local
 development history, not previously published GitHub releases or certification.
 The first public release is pending ownership/licence approval and acceptance.
 
+## 0.1.15
+
+- Show only the active environment/payment-method credential trio in the
+  Sales-menu configuration editor, including the combined PayID/PayTo profile.
+  Update visibility immediately for dropdown and inheritance changes; retain
+  hidden saved values and unsaved profile edits. Show production approval only
+  for Production. Rebuild/deploy the admin UI; no storefront update is needed
+  for this display-only change.
+- Open saved-payment iframes alongside server verification rather than after
+  it. Reuse the fresh create-session `WAITING` response instead of immediately
+  rereading status; persisted browser status never skips verification. Payment
+  after opening still requires the final native order-confirmation click.
+- Reuse validated cart/store endpoint metadata for up to one minute, sharing
+  discovery between branding and payment. Use complete OOPE metadata already
+  returned by Commerce without another query. Failed lookups are not cached;
+  method removal invalidates the entry. No credentials or payment status are
+  cached.
+- Cache successful CORS preflights for ten minutes while keeping payment
+  responses `no-store`. Avoid Commerce client authentication on status-only
+  requests. Pause hidden-tab polling and abort in-flight modal status reads on
+  close without cancelling the payment.
+- Rebuild/deploy backend actions and explicitly upgrade/publish the storefront
+  browser bundle. The installer supports hash-verified upgrades from 0.1.0
+  through 0.1.14 to 0.1.15; existing merchant checkout handlers are preserved.
+
+- Load store-scoped configuration alongside owned-cart binding and totals,
+  verifying the live store-code mapping against the canonical quote before
+  creating a payment. Preserve both marker saves and all payment checks.
+  Add stage timings to payment-status responses and logs.
+- Use the profile's SECR `API_KEY` for PaymentRequest creation and matching DIST
+  `DISTRIBUTABLE_KEY` for reads, including payment verification and reconciliation.
+  Add `DISTRIBUTABLE_KEY` for each configured profile before rebuilding and
+  deploying. Both keys remain server-side; missing or swapped keys fail
+  explicitly. No storefront changes or merchant reinstall required.
+
 ## 0.1.14
 
 - Support automatic installation into B2C checkouts without B2B purchase-order

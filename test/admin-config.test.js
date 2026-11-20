@@ -8,9 +8,11 @@ import {
   configurationPatch,
   flattenScopes,
   runtimeBase,
+  visibleConfigurationFields,
 } from "../src/commerce-backend-ui-2/web-src/src/config-client.js";
 import { main as adminMain } from "../src/commerce-extensibility-1/actions/admin-config/index.js";
 import { adminConfigHandler } from "../src/shared/admin-config.js";
+import { configSchema } from "../src/shared/config-schema.js";
 
 describe("permission-checked native configuration adapter", () => {
   it("loads the real SDK entrypoint and refuses missing user tokens without using deployment credentials", async () => {
@@ -257,6 +259,11 @@ describe("permission-checked native configuration adapter", () => {
       action.inputs.AIO_COMMERCE_CONFIG_ENCRYPTION_KEY,
       "$AIO_COMMERCE_CONFIG_ENCRYPTION_KEY",
     );
+    assert.equal(
+      manifest.runtimeManifest.packages.azupay.inputs
+        .AIO_COMMERCE_CONFIG_ENCRYPTION_KEY,
+      "$AIO_COMMERCE_CONFIG_ENCRYPTION_KEY",
+    );
     const source = await readFile(
       new URL(
         "../src/commerce-extensibility-1/actions/admin-config/index.js",
@@ -422,6 +429,64 @@ describe("admin configuration browser client", () => {
 });
 
 describe("native scope inheritance and minimal changes", () => {
+  it("shows only the selected environment/method credential trio, including the combined profile", () => {
+    for (const environment of ["uat", "production"]) {
+      for (const methods of ["payid", "payto", "both"]) {
+        const visible = visibleConfigurationFields(configSchema, {
+          environment,
+          methods,
+        });
+        const names = visible.map((field) => field.name);
+        assert.deepEqual(
+          visible
+            .filter((field) => field.type === "password")
+            .map((field) => field.name),
+          ["CLIENT_ID", "API_KEY", "DISTRIBUTABLE_KEY"].map(
+            (suffix) =>
+              `AZUPAY_${environment.toUpperCase()}_${methods.toUpperCase()}_${suffix}`,
+          ),
+        );
+        assert.equal(
+          names.includes("productionConfirmed"),
+          environment === "production",
+        );
+        assert.ok(names.includes("environment"));
+        assert.ok(names.includes("methods"));
+        assert.ok(names.includes("checkoutTitle"));
+      }
+    }
+  });
+  it("retains edits to hidden profiles in the save patch without clearing untouched profiles", () => {
+    const fields = configSchema.map((field) => ({
+      ...field,
+      value: field.default,
+      inherited: false,
+    }));
+    const draft = {
+      environment: "production",
+      methods: "both",
+      AZUPAY_UAT_PAYID_API_KEY: "SECR-unsaved-test",
+      AZUPAY_PRODUCTION_BOTH_CLIENT_ID: "test-combined-client",
+    };
+    const before = configurationPatch(fields, draft);
+    for (const selected of [
+      { environment: "production", methods: "both" },
+      { environment: "uat", methods: "payid" },
+      { environment: "production", methods: "payto" },
+    ]) {
+      visibleConfigurationFields(fields, selected);
+      assert.deepEqual(configurationPatch(fields, draft), before);
+    }
+    assert.deepEqual(before, [
+      { name: "environment", value: "production" },
+      { name: "methods", value: "both" },
+      { name: "AZUPAY_UAT_PAYID_API_KEY", value: "SECR-unsaved-test" },
+      {
+        name: "AZUPAY_PRODUCTION_BOTH_CLIENT_ID",
+        value: "test-combined-client",
+      },
+    ]);
+  });
   const scope = {
     id: "store-view",
     code: "store",
@@ -535,7 +600,7 @@ describe("native scope inheritance and minimal changes", () => {
     assert.throws(
       () =>
         configurationModel(
-          { ...document, schema: [{ ...schema[0], type: "password" }] },
+          { ...document, schema: [{ ...schema[0], type: "email" }] },
           parent,
           scope,
         ),
@@ -565,5 +630,71 @@ describe("native scope inheritance and minimal changes", () => {
         ),
       /parent configuration is missing/,
     );
+  });
+  it("edits encrypted password profiles without resending untouched or inherited credentials", () => {
+    const passwords = configSchema.filter((field) => field.type === "password");
+    const entries = passwords.map((field) => ({
+      name: field.name,
+      value: "*****",
+      origin: { code: "global", level: "global" },
+    }));
+    const fields = configurationModel(
+      { schema: passwords, values: { scope, config: entries } },
+      { values: { scope: { id: "global" }, config: entries } },
+      scope,
+    );
+    assert.ok(
+      fields.every((field) => field.value === "" && field.parentValue === ""),
+    );
+    assert.deepEqual(
+      configurationPatch(fields, { checkoutTitle: "Changed" }),
+      [],
+    );
+    assert.deepEqual(
+      configurationPatch(fields, {
+        AZUPAY_UAT_BOTH_API_KEY: "SECR-replacement",
+        AZUPAY_UAT_BOTH_CLIENT_ID: null,
+      }),
+      [{ name: "AZUPAY_UAT_BOTH_API_KEY", value: "SECR-replacement" }],
+    );
+    assert.deepEqual(
+      configurationPatch(fields, {
+        AZUPAY_UAT_BOTH_API_KEY: "",
+      }),
+      [{ name: "AZUPAY_UAT_BOTH_API_KEY", value: "" }],
+    );
+  });
+  it("can explicitly clear an overridden hidden password without treating its display as the saved value", () => {
+    const field = {
+      name: "AZUPAY_UAT_BOTH_CLIENT_ID",
+      label: "Client ID",
+      type: "password",
+      default: "",
+    };
+    const fields = configurationModel(
+      {
+        schema: [field],
+        values: {
+          scope,
+          config: [{ name: field.name, value: "*****", origin: scope }],
+        },
+      },
+      {
+        values: {
+          scope: { id: "global" },
+          config: [{ name: field.name, value: "*****" }],
+        },
+      },
+      scope,
+    );
+    assert.equal(fields[0].inherited, false);
+    assert.equal(fields[0].value, "");
+    assert.deepEqual(configurationPatch(fields, {}), []);
+    assert.deepEqual(configurationPatch(fields, { [field.name]: "" }), [
+      { name: field.name, value: "" },
+    ]);
+    assert.deepEqual(configurationPatch(fields, { [field.name]: null }), [
+      { name: field.name, value: null },
+    ]);
   });
 });

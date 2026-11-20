@@ -301,6 +301,7 @@ function transportFixture({
 } = {}) {
   let hook;
   let hookCount = 0;
+  let metadataReads = 0;
   const requests = [];
   const method = {
     code: "azupay",
@@ -323,6 +324,7 @@ function transportFixture({
     },
     getFetchGraphQlHeader: () => "french_store",
     async fetchGraphQl() {
+      metadataReads += 1;
       return hook(
         {},
         { data: { cart: { available_payment_methods: [method] } } },
@@ -363,10 +365,18 @@ function transportFixture({
     requests,
     run: () => hook({}, response),
     hookCount: () => hookCount,
+    metadataReads: () => metadataReads,
   };
 }
 
 describe("documented GraphQL branding hook", () => {
+  it("uses complete OOPE metadata already returned by Commerce instead of querying it again", async () => {
+    const f = transportFixture({ cartId: "provided-metadata" });
+    await f.run();
+    await f.run();
+    assert.equal(f.metadataReads(), 0);
+    assert.equal(f.requests.length, 1);
+  });
   it("rejects malformed tooltip payloads without disabling checkout", async (t) => {
     const logs = [];
     t.mock.method(console, "error", (code) => logs.push(code));

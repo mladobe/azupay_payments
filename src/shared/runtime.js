@@ -21,7 +21,11 @@ export function logError(code, details = {}) {
   console.error(JSON.stringify({ code, ...details }));
 }
 
-export function commerceAdapter(client, context) {
+export function commerceAdapter(
+  client,
+  context,
+  measure = (_name, operation) => operation(),
+) {
   async function json(promise) {
     try {
       return await promise.json();
@@ -35,7 +39,9 @@ export function commerceAdapter(client, context) {
   }
   return {
     async storeIdByCode(code) {
-      const stores = await json(client.get("store/storeViews"));
+      const stores = await measure("commerce_store", () =>
+        json(client.get("store/storeViews")),
+      );
       requireValue(
         Array.isArray(stores),
         "COMMERCE_INVALID_RESPONSE",
@@ -57,7 +63,9 @@ export function commerceAdapter(client, context) {
     },
     async getQuote(cartId, request) {
       const quote = await context.getQuote(cartId, request);
-      const totals = await json(client.get(`carts/${Number(quote.id)}/totals`));
+      const totals = await measure("commerce_totals", () =>
+        json(client.get(`carts/${Number(quote.id)}/totals`)),
+      );
       return {
         ...quote,
         grand_total: totals.grand_total,
@@ -125,31 +133,53 @@ export function commerceAdapter(client, context) {
   };
 }
 
-export async function runtimeDependencies(params) {
+export async function runtimeDependencies(
+  params,
+  { measure = (_name, operation) => operation(), requireCommerce = true } = {},
+) {
   await initialize({ schema: configSchema });
-  const client = await getCommerceClient(resolveImsAuthParams(params));
-  const context = cartContext({
-    client,
-    getState: () => state.init(),
-    logError,
-  });
+  const client = requireCommerce
+    ? await measure("commerce_client", () =>
+        getCommerceClient(resolveImsAuthParams(params)),
+      )
+    : undefined;
+  const context = requireCommerce
+    ? cartContext({
+        client,
+        getState: () => measure("state_init", () => state.init()),
+        logError,
+        measure,
+      })
+    : undefined;
   return {
     params,
-    commerce: commerceAdapter(client, context),
+    commerce: requireCommerce
+      ? commerceAdapter(client, context, measure)
+      : undefined,
     cartContext: context,
-    getConfig: async (storeId) => {
-      const result = await getConfiguration(byStoreViewId(storeId));
-      return normalizePaymentConfig(
-        Object.fromEntries(
-          result.config.map(({ name, value }) => [name, value]),
-        ),
-      );
+    getConfig: (storeId) =>
+      measure("configuration", async () => {
+        const result = await getConfiguration(byStoreViewId(storeId), {
+          encryptionKey: params.AIO_COMMERCE_CONFIG_ENCRYPTION_KEY,
+        });
+        return normalizePaymentConfig(
+          Object.fromEntries(
+            result.config.map(({ name, value }) => [name, value]),
+          ),
+        );
+      }),
+    azupay: (profile) => {
+      const client = azupayClient(profile);
+      return {
+        create: (request) =>
+          measure("azupay_create", () => client.create(request)),
+        get: (id) => measure("azupay_read", () => client.get(id)),
+      };
     },
-    azupay: azupayClient,
     logError,
   };
 }
 
-export async function runtimeService(params) {
-  return paymentService(await runtimeDependencies(params));
+export async function runtimeService(params, options) {
+  return paymentService(await runtimeDependencies(params, options));
 }

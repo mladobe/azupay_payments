@@ -11,6 +11,7 @@ export { hasPendingPayment };
 const brandingByCart = new Map();
 const configuredTransports = new WeakSet();
 const brandingListeners = new Set();
+const actionBasesByCart = new Map();
 
 function validateBranding(value) {
   if (
@@ -90,9 +91,21 @@ export function setupAzupayBranding(transport, { fetcher = fetch } = {}) {
   const settings = new Map();
   transport.addAfterHook(async (_request, response) => {
     if (response.errors?.length) return response;
+    const storeCode =
+      transport.getFetchGraphQlHeader("Store") ??
+      transport.getFetchGraphQlHeader("store") ??
+      "default";
     async function transform(value) {
       if (Array.isArray(value)) return Promise.all(value.map(transform));
       if (!value || typeof value !== "object") return value;
+      if (
+        typeof value.id === "string" &&
+        Array.isArray(value.available_payment_methods) &&
+        !value.available_payment_methods.some(
+          (method) => method.code === "azupay",
+        )
+      )
+        actionBasesByCart.delete(JSON.stringify([value.id, storeCode]));
       if (
         typeof value.id === "string" &&
         value.available_payment_methods?.some(
@@ -106,12 +119,12 @@ export function setupAzupayBranding(transport, { fetcher = fetch } = {}) {
               method: "POST",
               cache: "no-store",
             });
-          // This metadata-only query omits cart.id, so it cannot re-enter this branch.
-          const base = await getActionBase(graphql, value.id);
-          const storeCode =
-            transport.getFetchGraphQlHeader("Store") ??
-            transport.getFetchGraphQlHeader("store") ??
-            "default";
+          const base = await getActionBase(
+            graphql,
+            value.id,
+            storeCode,
+            value.available_payment_methods,
+          );
           const key = `${base}|${storeCode}`;
           if (!settings.has(key)) {
             const pending = (async () => {
@@ -126,7 +139,10 @@ export function setupAzupayBranding(transport, { fetcher = fetch } = {}) {
               if (!result.ok)
                 throw new Error("Checkout branding could not be loaded.");
               return validateBranding(await result.json());
-            })();
+            })().catch((error) => {
+              settings.delete(key);
+              throw error;
+            });
             settings.set(key, pending);
           }
           const branding = await settings.get(key);
@@ -198,7 +214,35 @@ export function paymentActionBase(methods) {
   return base.href.replace(/\/$/, "");
 }
 
-async function getActionBase(graphql, cartId) {
+async function getActionBase(graphql, cartId, storeCode, methods) {
+  const key = JSON.stringify([cartId, storeCode ?? "default"]);
+  const supplied = methods?.some(
+    (method) =>
+      method.code === "azupay" &&
+      method.oope_payment_method_config?.backend_integration_url !==
+        undefined &&
+      method.oope_payment_method_config?.custom_config !== undefined,
+  );
+  const cached = actionBasesByCart.get(key);
+  if (!supplied && cached?.expiresAt > Date.now()) return cached.pending;
+  if (supplied) actionBasesByCart.delete(key);
+  const pending = supplied
+    ? Promise.resolve(paymentActionBase(methods))
+    : readActionBase(graphql, cartId);
+  const entry = { pending, expiresAt: Date.now() + 60000 };
+  actionBasesByCart.set(key, entry);
+  if (actionBasesByCart.size > 100)
+    actionBasesByCart.delete(actionBasesByCart.keys().next().value);
+  try {
+    return await pending;
+  } catch (error) {
+    if (actionBasesByCart.get(key) === entry) actionBasesByCart.delete(key);
+    throw error;
+  }
+}
+
+async function readActionBase(graphql, cartId) {
+  // Omitting cart.id prevents the metadata response from re-entering branding.
   const response = await graphql(
     `query AzupayPaymentConfiguration($cartId: String!) {
       cart(cart_id: $cartId) {
@@ -574,7 +618,7 @@ export function guardAzupayPlaceOrder(
       lockCart(true);
       showStatus("Preparing secure bank payment...");
       const flow = hostedCheckout({
-        actionBaseUrl: await getActionBase(graphql, request.cartId),
+        actionBaseUrl: await getActionBase(graphql, request.cartId, storeCode),
         cartId: request.cartId,
         returnUrl,
         storeCode,

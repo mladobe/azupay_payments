@@ -148,7 +148,7 @@ export function configurationModel(document, parent, scope) {
   return document.schema.map((field) => {
     const entry = values.get(field.name);
     if (
-      !["boolean", "text", "list"].includes(field.type) ||
+      !["boolean", "text", "list", "password"].includes(field.type) ||
       typeof field.name !== "string" ||
       typeof field.label !== "string" ||
       !entry?.origin ||
@@ -188,12 +188,27 @@ export function configurationModel(document, parent, scope) {
       );
     return {
       ...field,
-      value,
-      parentValue,
+      value: field.type === "password" ? "" : value,
+      parentValue: field.type === "password" ? "" : parentValue,
       inherited:
         entry.origin.code !== scope.code || entry.origin.level !== scope.level,
       origin: entry.origin,
     };
+  });
+}
+
+export function visibleConfigurationFields(fields, { environment, methods }) {
+  return fields.filter(({ name }) => {
+    const profile =
+      /^AZUPAY_(UAT|PRODUCTION)_(PAYID|PAYTO|BOTH)_(CLIENT_ID|API_KEY|DISTRIBUTABLE_KEY)$/.exec(
+        name,
+      );
+    if (profile)
+      return (
+        profile[1].toLowerCase() === environment &&
+        profile[2].toLowerCase() === methods
+      );
+    return name !== "productionConfirmed" || environment === "production";
   });
 }
 
@@ -203,7 +218,7 @@ export function configurationPatch(fields, draft) {
     const value = draft[field.name];
     if (
       (value === null && field.inherited) ||
-      (value === field.value && !field.inherited)
+      (field.type !== "password" && value === field.value && !field.inherited)
     )
       return [];
     return [{ name: field.name, value }];

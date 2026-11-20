@@ -52,7 +52,8 @@ function fixture() {
     },
     AZUPAY_SIGNING_SECRET: "ab".repeat(32),
     AZUPAY_UAT_BOTH_CLIENT_ID: "test-client",
-    AZUPAY_UAT_BOTH_API_KEY: "test-key",
+    AZUPAY_UAT_BOTH_API_KEY: "SECR-test",
+    AZUPAY_UAT_BOTH_DISTRIBUTABLE_KEY: "DIST-test",
   };
 }
 
@@ -83,12 +84,18 @@ describe("Commerce payment-filter webhook response contract", () => {
     invalidExpiry.testConfig.expiryMinutes = "0";
     const missingCredentials = fixture();
     delete missingCredentials.AZUPAY_UAT_BOTH_API_KEY;
+    const missingReadKey = fixture();
+    delete missingReadKey.AZUPAY_UAT_BOTH_DISTRIBUTABLE_KEY;
+    const swappedKeys = fixture();
+    swappedKeys.AZUPAY_UAT_BOTH_API_KEY = "DIST-test";
     const blockedProduction = fixture();
     blockedProduction.testConfig.environment = "production";
     for (const params of [
       missingStore,
       invalidExpiry,
       missingCredentials,
+      missingReadKey,
+      swappedKeys,
       blockedProduction,
       { ...fixture(), failConfig: true },
     ]) {

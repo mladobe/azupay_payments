@@ -142,9 +142,18 @@ for acceptance requirements.
 
 ## Trust boundaries
 
-The browser cannot choose the API base URL, API key, client ID, amount, numeric
+The shopper browser cannot choose the API base URL, API key, client ID, amount, numeric
 quote ID, receipt signature or trusted payment state. The masked cart ID is a
 capability, just as it is for Commerce guest-cart APIs. Keep it private.
+
+Authorized admin configuration editors can manage per-profile credentials using
+native encrypted password fields. The native admin API returns a fixed mask
+instead of saved password values; the editor treats these as write-only fields
+and never sends the mask back as a credential.
+Payment actions decrypt scoped profiles with the deployment encryption key;
+an entirely blank admin profile retains deployment-input fallback, whereas a
+partial profile fails. Status and validation resolve the receipt's store and
+original environment/method profile, independently of new-session selections.
 
 SaaS does not expose the guest-cart REST routes used by some on-premises examples.
 The session action first verifies masked-cart access through the associated
@@ -154,6 +163,12 @@ records it in App Builder State for five minutes, and saves it as a cart custom
 attribute. A second marker save lets the authenticated quote-save callback read
 the first committed marker. That callback binds the marker to the native quote
 ID; the session action verifies the binding and marker again.
+
+Scoped configuration loads in parallel with this cart flow, using the existing
+live Commerce store-code lookup to resolve a native store-view ID. Before
+creating a payment, the action requires that ID to equal the canonical quote's
+`store_id`. The browser still cannot select a numeric store/quote ID or bypass
+ownership, and no decrypted configuration is cached by the extension.
 
 Server-side `carts/{numeric-id}` and totals reads determine price, currency, addresses, store
 and internal quote ID. The signed receipt contains only quote/store/amount,
@@ -184,7 +199,11 @@ UAT:        https://api-uat.azupay.com.au/v1
 Production: https://api.azupay.com.au/v1
 ```
 
-Authentication is raw `Authorization: <SECR key>`, **not** `Bearer`.
+Authentication uses raw Authorization header values, **not** `Bearer`:
+`Authorization: <SECR key>` for creation and `Authorization: <DIST key>` for
+reads, including payment status, order validation and reconciliation. Each
+profile's `API_KEY` holds the SECR key and `DISTRIBUTABLE_KEY` holds the matching
+DIST key. Both stay server-side; missing or swapped keys fail explicitly.
 
 Creation:
 
@@ -208,13 +227,22 @@ path-parameter route. Creation and lookup use the `PaymentRequest` and
 The scoped `checkoutPresentation` single selection defaults to `redirect` and
 is validated before creating a provider request. The create-session response
 supplies `redirect` or `modal`; saved sessions retain that selection across
-configuration changes. Legacy sessions without it remain redirects.
+configuration changes. Legacy sessions without it remain redirects. A fresh
+create-session response includes provider `status`; only live `WAITING` can
+skip an immediate redundant status lookup. Saved browser status is never trusted.
+Status-only Runtime requests initialize scoped configuration without creating a
+Commerce API client.
 Modal mode uses a native accessible dialog and Azupay's `type=iframe` URL,
 without return/cancel navigation inside the frame. Exact provider origin and
 iframe `event.source` are required for `PaymentRequest` message wakeups.
 Messages never establish payment: the signed-receipt status action revalidates
-the provider. Five-second polling stops after 60 checks or a verification error;
-manual retry remains available in **Need help with your payment?**, alongside
+the provider. Saved-payment frames and their initial server verification load
+concurrently. Verification on reopening can finish the shopper's current order
+click for an already-paid session; payment following a WAITING result still
+requires the final order click. Five-second polling pauses in hidden tabs and
+stops after 60 checks or a verification error; close aborts status reads, not
+the provider payment.
+Manual retry remains available in **Need help with your payment?**, alongside
 the same-payment full-page option. The disclosure opens automatically on
 embedding/verification failure, polling pause or unsupported dialogs. The
 wrapper uses provider-neutral text, without rewriting the cross-origin hosted

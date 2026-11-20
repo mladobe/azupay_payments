@@ -17,7 +17,8 @@ import {
 const params = {
   AZUPAY_SIGNING_SECRET: "ab".repeat(32),
   AZUPAY_UAT_PAYID_CLIENT_ID: "client-uat",
-  AZUPAY_UAT_PAYID_API_KEY: "test-placeholder",
+  AZUPAY_UAT_PAYID_API_KEY: "SECR-test",
+  AZUPAY_UAT_PAYID_DISTRIBUTABLE_KEY: "DIST-test",
   AZUPAY_CHECKOUT_HOSTS: "pay.azupay.com.au",
 };
 const receipt = {
@@ -133,12 +134,15 @@ describe("profiles and rollout gates", () => {
           {
             AZUPAY_ALLOW_PRODUCTION: "true",
             [`${prefix}_CLIENT_ID`]: prefix,
-            [`${prefix}_API_KEY`]: "placeholder",
+            [`${prefix}_API_KEY`]: "SECR-test",
+            [`${prefix}_DISTRIBUTABLE_KEY`]: "DIST-test",
           },
           environment,
           methods,
         );
         assert.equal(selected.clientId, prefix);
+        assert.equal(selected.apiKey, "SECR-test");
+        assert.equal(selected.distributableKey, "DIST-test");
         assert.equal(
           selected.baseUrl,
           environment === "uat"
@@ -149,8 +153,70 @@ describe("profiles and rollout gates", () => {
     }
   });
   it("rejects missing credentials, unknown choices and production by default", () => {
+    for (const key of [
+      "AZUPAY_UAT_PAYID_CLIENT_ID",
+      "AZUPAY_UAT_PAYID_API_KEY",
+      "AZUPAY_UAT_PAYID_DISTRIBUTABLE_KEY",
+    ]) {
+      for (const value of [undefined, "", " ", 42]) {
+        assert.throws(
+          () => selectProfile({ ...params, [key]: value }, "uat", "payid"),
+          { code: "PROFILE_NOT_CONFIGURED" },
+        );
+      }
+    }
     assert.throws(() => selectProfile(params, "uat", "payto"), {
       code: "PROFILE_NOT_CONFIGURED",
+    });
+    it("uses complete scoped profiles, falls back only when blank and never mixes credential sources", () => {
+      const config = {
+        AZUPAY_UAT_PAYID_CLIENT_ID: "sub-account",
+        AZUPAY_UAT_PAYID_API_KEY: "SECR-sub-account",
+        AZUPAY_UAT_PAYID_DISTRIBUTABLE_KEY: "DIST-sub-account",
+      };
+      const selected = selectProfile(params, "uat", "payid", config);
+      assert.equal(selected.clientId, "sub-account");
+      assert.equal(selected.apiKey, "SECR-sub-account");
+      assert.equal(selected.distributableKey, "DIST-sub-account");
+      assert.throws(
+        () =>
+          selectProfile(params, "uat", "payid", {
+            ...config,
+            AZUPAY_UAT_PAYID_CLIENT_ID: "*****",
+          }),
+        { code: "PROFILE_NOT_CONFIGURED" },
+      );
+      const blank = Object.fromEntries(
+        Object.keys(config).map((key) => [key, ""]),
+      );
+      assert.deepEqual(
+        selectProfile(params, "uat", "payid", blank),
+        selectProfile(params, "uat", "payid"),
+      );
+      for (const key of Object.keys(config)) {
+        assert.throws(
+          () => selectProfile(params, "uat", "payid", { ...config, [key]: "" }),
+          { code: "PROFILE_NOT_CONFIGURED" },
+        );
+      }
+      assert.throws(
+        () =>
+          selectProfile(params, "uat", "payid", {
+            ...config,
+            AZUPAY_UAT_PAYID_API_KEY: "DIST-wrong",
+          }),
+        { code: "INVALID_PROFILE_CREDENTIALS" },
+      );
+      assert.throws(
+        () => selectProfile(params, "production", "payid", config),
+        { code: "PRODUCTION_BLOCKED" },
+      );
+      assert.deepEqual(
+        selectProfile(params, "uat", "payid", {
+          AZUPAY_PRODUCTION_PAYID_CLIENT_ID: "different-profile",
+        }),
+        selectProfile(params, "uat", "payid"),
+      );
     });
     assert.throws(
       () => selectProfile(params, "https://evil.example", "payid"),
@@ -159,6 +225,25 @@ describe("profiles and rollout gates", () => {
     assert.throws(() => selectProfile(params, "production", "payid"), {
       code: "PRODUCTION_BLOCKED",
     });
+  });
+  it("rejects swapped, unrecognized and whitespace-padded API keys", () => {
+    for (const [key, values] of [
+      [
+        "AZUPAY_UAT_PAYID_API_KEY",
+        ["DIST-test", "unknown", " SECR-test", "SECR-test "],
+      ],
+      [
+        "AZUPAY_UAT_PAYID_DISTRIBUTABLE_KEY",
+        ["SECR-test", "unknown", " DIST-test", "DIST-test "],
+      ],
+    ]) {
+      for (const value of values) {
+        assert.throws(
+          () => selectProfile({ ...params, [key]: value }, "uat", "payid"),
+          { code: "INVALID_PROFILE_CREDENTIALS" },
+        );
+      }
+    }
   });
   it("requires enablement, signing secret, admin approval and valid expiry", () => {
     const config = {

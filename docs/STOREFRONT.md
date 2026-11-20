@@ -60,14 +60,14 @@ node dist/eds/bin/install.js --target /absolute/path/to/storefront --dry-run
 node dist/eds/bin/install.js --target /absolute/path/to/storefront
 ```
 
-For another merchant, distribute `dist/azupay-commerce-eds-0.1.14.tgz`.
+For another merchant, distribute `dist/azupay-commerce-eds-0.1.15.tgz`.
 This archive contains a self-contained Node installer, the browser bundle and
 this guide. It contains no Adobe/Azupay credentials and needs no additional
 runtime dependencies.
 
 ```sh
 mkdir azupay-eds-installer
-tar -xzf /path/to/azupay-commerce-eds-0.1.14.tgz -C azupay-eds-installer
+tar -xzf /path/to/azupay-commerce-eds-0.1.15.tgz -C azupay-eds-installer
 node azupay-eds-installer/package/bin/install.js \
   --target /absolute/path/to/storefront --dry-run
 node azupay-eds-installer/package/bin/install.js \
@@ -89,15 +89,15 @@ The installer:
 - Creates `.azupay-eds-installation.json` with release/content hashes. Repeating
   the same installer is a no-op. Edited installed files, unmanaged Azupay code,
   changed releases, symlinked targets and unsupported layouts fail explicitly.
-  The explicit `--upgrade` option supports reviewed releases 0.1.0 through 0.1.13
-  to 0.1.14 after verifying every installed file's hash.
+  The explicit `--upgrade` option supports reviewed releases 0.1.0 through 0.1.14
+  to 0.1.15 after verifying every installed file's hash.
 
 Preflight checks all planned edits before writing. Do not run concurrent
 installers or edit checkout files during installation. Keep the installation
 manifest with the source changes. For an upgrade, review both the merchant's
 checkout changes and the new release before replacing an installation.
 
-### Upgrade an unchanged 0.1.0 through 0.1.13 installation
+### Upgrade an unchanged 0.1.0 through 0.1.14 installation
 
 ```sh
 node dist/eds/bin/install.js --target /absolute/path/to/storefront --upgrade --dry-run
@@ -167,6 +167,12 @@ upgrade and **Sync Commerce scopes**. Its browser bundle is unchanged from
 0.1.12/0.1.13: deploy the App Builder backend and admin UI, not the merchant
 storefront. Optional installer upgrades from 0.1.12/0.1.13 only update the manifest.
 
+Version 0.1.15 changes checkout loading and the browser payload. Deploy the new
+backend and explicitly upgrade/publish the generated storefront outputs; App
+Builder deployment alone cannot apply the iframe/loading improvements.
+Upgrades from 0.1.12 through 0.1.14 preserve merchant checkout, containers and
+initializer source, replacing only the browser bundle and installation manifest.
+
 ## 3. Review, build and publish the merchant storefront
 
 Run in the **merchant storefront repository**:
@@ -195,7 +201,7 @@ This implements Adobe's
 [EDS integration guide](https://developer.adobe.com/commerce/extensibility/starter-kit/checkout/eds)
 and [payment-method tutorial](https://experienceleague.adobe.com/en/tools/commerce-storefront/how-tos/add-payment-method).
 Rather than altering `CHECKOUT_DATA_FRAGMENT` and `CartModel`, the adapter
-explicitly queries the same documented OOPE fields just before using them:
+uses the same documented OOPE fields when available, or explicitly queries them:
 
 ```graphql
 query AzupayPaymentConfiguration($cartId: String!) {
@@ -216,6 +222,11 @@ query AzupayPaymentConfiguration($cartId: String!) {
 This avoids overwriting existing merchant model transformations or editing
 generated drop-ins. If the merchant already uses API Mesh, its existing shopper
 GraphQL transport remains in use. Do not expose server credentials through Mesh.
+Validated endpoint discovery is shared between branding and payment for at most
+one minute, keyed by cart and store code, with at most 100 entries per page.
+Changed complete metadata replaces the entry; method removal invalidates it,
+failed discoveries are evicted and other carts/stores resolve independently.
+Only deployment metadata is reused, not shopper tokens or payment status.
 
 ## Configure the checkout title, byline and logos
 
@@ -344,6 +355,19 @@ Select the appropriate store scope, unlock the inherited field, save, and start
 a new payment session. Saved sessions retain their original experience so
 configuration changes do not interrupt an outstanding payment.
 
+Saved-payment modals load the existing iframe while server verification runs,
+not after it. An already-paid session can complete the order initiated by that
+click once the server verifies it. A payment completed after an initial WAITING
+check still asks for the final **Complete your order** click. Verification errors
+keep the receipt and show recovery controls; displaying the iframe is not proof
+of payment.
+
+A fresh create-session response with `status: "WAITING"` can open hosted checkout
+without an immediate duplicate status lookup. Only that live response qualifies:
+saved status values and older backend responses without this field always
+require verification. A fresh `COMPLETE` response is also reverified before
+order placement.
+
 **CSP:** permit your actual Azupay checkout origins in `frame-src`, in addition
 to Runtime in `connect-src`. Use the exact HTTPS hosts in
 `AZUPAY_CHECKOUT_HOSTS`, not a wildcard. Current UAT profiles use
@@ -364,7 +388,9 @@ changes. Select **Complete your order** to check/reopen the same saved session.
 Provider messages are accepted only from the exact iframe origin and window,
 and only trigger server verification; browser message status is never payment
 proof. Five-second automatic checks pause after 60 checks or a verification
-failure; the explicit check button remains available. Server-confirmed payment
+failure and while the tab is hidden; returning to a visible tab resumes eligible
+checks. Closing aborts pending status reads, not the bank payment. The explicit
+check button remains available. Server-confirmed payment
 closes the modal and asks the shopper to select **Complete your order**, allowing
 the host's current terms, forms and merchant guards to run before placement.
 

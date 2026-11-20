@@ -33,7 +33,8 @@ needed. In Azupay Dashboard > Apps > Checkout/Pay by Bank, configure each client
 | PayTo | `AZUPAY_UAT_PAYTO_` | PayTo only, once-off |
 | Both | `AZUPAY_UAT_BOTH_` | PayID and PayTo, once-off |
 
-Each prefix has `CLIENT_ID` and `API_KEY`. Production uses
+Each prefix has `CLIENT_ID`, `API_KEY` (SECR) and `DISTRIBUTABLE_KEY` (DIST).
+Production uses
 `AZUPAY_PRODUCTION_PAYID_`, `AZUPAY_PRODUCTION_PAYTO_`, and
 `AZUPAY_PRODUCTION_BOTH_`.
 
@@ -43,9 +44,16 @@ client provisioning: this project does not create sub-clients automatically.
 Branding, default landing product and hosted payment options stay in Azupay's
 dashboard; they are not imaginary API flags.
 
-Generate the **SECR** key with the narrowest PaymentRequest create/read access
-available for each client. No browser-side DIST key is required. Do not grant
-outbound payment permissions unless independently needed by your business.
+For each client, set `API_KEY` to its **SECR** key for
+[PaymentRequest creation](https://developer.azupay.com.au/reference/createpayidpaymentrequest)
+and `DISTRIBUTABLE_KEY` to its matching **DIST** key for
+[PaymentRequest reads](https://developer.azupay.com.au/reference/getpaymentrequest).
+Both are sent as raw Authorization header values, not Bearer tokens, and both
+stay server-side in App Builder. Grant only the required permissions; do not
+grant outbound payment permissions unless independently needed by your business.
+When upgrading an existing deployment, add the DIST key for every profile used
+by checkout or outstanding orders before rebuilding and deploying. Missing or
+swapped keys fail explicitly rather than falling back to another credential.
 Record the **exact UAT and production checkout hostnames** supplied by Azupay.
 The examples in `.env.example` are starting points, not proof of your account's
 checkout hostname.
@@ -121,7 +129,18 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
 Put the generated value in `AZUPAY_SIGNING_SECRET`. Do not paste it into chat.
-Fill the selected Azupay UAT `CLIENT_ID` and `API_KEY`. Keep
+Fill the selected Azupay UAT `CLIENT_ID`, `API_KEY` (SECR) and
+`DISTRIBUTABLE_KEY` (DIST), or enter all three in the matching masked
+[admin configuration profile](ADMIN.md#sub-account-credentials) after deployment.
+Prepare native encrypted password storage before building/deploying:
+
+```sh
+npx aio-commerce-lib-config encryption setup
+```
+
+Keep the resulting `AIO_COMMERCE_CONFIG_ENCRYPTION_KEY` private, stable across
+deployments and backed up. Losing or replacing it makes existing encrypted
+credentials unreadable. It is separate from the receipt signing secret. Keep
 `AZUPAY_ALLOW_PRODUCTION=false`.
 
 Set:
@@ -139,8 +158,10 @@ Runtime namespace/auth come from the selected workspace. The associated Commerce
 API base URL comes from App Management association; the code does not accept a
 shopper-provided backend URL.
 
-No secrets go into the configuration schema, storefront, `custom_config`, docs,
-or HTML. `.env.example` deliberately contains no working credentials.
+No secret values go into the configuration schema source, storefront,
+`custom_config`, docs, or HTML source. Admin password fields use native encrypted
+storage and masked inputs; the native configuration API masks saved values.
+`.env.example` deliberately contains no working credentials.
 
 Before publishing source, follow the [repository publication checklist](PUBLISHING.md).
 If you initialize Git in a new application folder:

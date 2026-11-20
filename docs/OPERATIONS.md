@@ -98,6 +98,94 @@ aio runtime trigger delete reconcile-timer
   reconciled after that; server signatures and all payment/order checks still
   apply. Keep credentials and the signing key available for old orders.
 
+## Slow hosted-checkout opening
+
+In the browser Network panel, inspect the `create-session` request. Long
+**Waiting** time is backend time, not modal rendering or response download.
+The `create-session` and `payment-status` responses' `Server-Timing` headers and
+Runtime `CHECKOUT_TIMING` logs record
+milliseconds for these stages, including on failure:
+
+| Metric | Work measured |
+| --- | --- |
+| `commerce_client` | Associated Commerce client and authentication setup |
+| `commerce_store` | Live store-view lookup used to resolve configuration in parallel with cart binding |
+| `cart_ownership` | Shopper-scoped GraphQL ownership check |
+| `state_init`, `cart_state_write`, `cart_state_read` | Cart-binding State access |
+| `cart_bind_first`, `cart_bind_commit` | Two sequential GraphQL marker saves, including quote-save callbacks |
+| `commerce_quote`, `commerce_totals` | Canonical REST quote and current totals |
+| `configuration` | Scoped settings retrieval and credential decryption |
+| `azupay_create` | Azupay PaymentRequest creation/readback response |
+| `azupay_read` | Azupay PaymentRequest status lookup |
+| `total` | Measured handler duration |
+
+These records contain only fixed stage names and durations, never cart IDs,
+tokens, receipts, credentials or provider bodies. `total` starts inside the
+handler; Runtime cold start, queueing and module loading can add time before it.
+Metrics omitted on a failure were not reached. A resumed saved session can also
+make a separate `payment-status` request before opening hosted checkout; inspect
+it separately rather than attributing all time to the modal.
+
+Session creation loads scoped configuration concurrently with the owned-cart
+binding and trusted totals. It resolves the supplied store code through live
+Commerce store views, then requires that native store ID to match the canonical
+quote before creating a payment. This adds a store-view read but removes
+configuration loading from the serial path when cart binding takes longer.
+No decrypted credentials or payment results are cached by the extension.
+Overlapping metrics must not be added together to calculate `total`.
+
+The 20 November 2026 HAR measured 18.565 seconds for `create-session`, with
+18.483 seconds inside the handler: 5.419 seconds in Azupay, 5.155 seconds in
+the two marker saves, 3.799 seconds loading configuration, and the remainder
+in ownership, State, quote/totals and setup. That sample is not explained by
+modal rendering or a large unmeasured Runtime cold start. Hiding configuration
+behind cart work would remove about 3.8 seconds under the same timings, not
+make the remaining external calls instantaneous. Verify the deployed change
+with a new eligible UAT checkout and compare `total` and the individual stages.
+
+Do not remove the two committed cart saves or use shopper-supplied amounts to
+hide latency. Preserve cart ownership, authenticated callback binding and trusted
+totals. Compare the same stages across normal UAT attempts before changing the
+flow. Do not clear an outstanding payment session or pay again just to benchmark.
+
+### Full checkout and iframe waterfall
+
+The full 20 November HAR contains 256 requests and a **saved-session resume**,
+not session creation. Initial endpoint discovery took 1.078 seconds, followed by
+1.501 seconds for branding. On the payment click, endpoint discovery repeated
+(1.351 seconds), then a 3.582-second status call blocked iframe navigation.
+The iframe document started 19.026 seconds after the checkout document; Azupay's
+payment-data response finished at 22.843 seconds. These timestamps include
+shopper idle time and are not measurements of visual readiness.
+
+Version 0.1.15 reuses validated endpoint metadata for up to one minute and opens
+saved-payment frames alongside status verification. Under those timings, about
+4.9 seconds of discovery/verification need no longer precede iframe loading.
+This is a critical-path projection, not a measured deployed improvement.
+Fresh session creation also avoids a duplicate status read when the server's
+live response reports WAITING. An older backend still works, with a status read.
+
+Successful preflights can be reused for ten minutes; payment responses remain
+`no-store` and the actual action still checks the exact origin on every request.
+Status actions no longer initialize an unused Commerce client. Modal polling
+pauses while hidden, coalesces in-flight checks and aborts status reads on close.
+Receipts, order-validation checks and provider idempotency are unchanged.
+
+The sample also loads PayPal, Apple Pay and Google Pay outside this extension.
+Review duplicate SDK initialization in the merchant storefront separately;
+do not disable other payment methods as an Azupay optimization. Azupay owns the
+cross-origin hosted app, its assets, GraphQL calls and Amplitude scripts. This
+HAR shows their ordering, not proof that analytics blocks payment UI. Ask Azupay
+to profile/defer nonessential hosted initialization; do not strip or proxy its
+scripts, preload a payment before shopper intent, or weaken settlement checks.
+
+Deploy the backend and upgrade/publish the 0.1.15 browser bundle separately.
+Measure cold and warm eligible UAT sessions and saved-session resumes. Capture
+click-to-dialog, iframe navigation and provider-visible readiness with browser
+performance tools alongside HAR/Server-Timing; HAR alone cannot measure when
+the provider UI becomes usable. Verify close/reopen, hidden-tab resume and
+already-paid completion without duplicate payment creation.
+
 ## Payment without an order
 
 This is an explicit risk of Adobe's payment-before-order session pattern.

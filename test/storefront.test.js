@@ -90,6 +90,102 @@ function fixture(t, { returning = false, saved = null } = {}) {
 }
 
 describe("hosted checkout browser adapter (DOM/storage boundary stubs)", () => {
+  it("opens a resumed iframe before verification resolves, ignoring persisted WAITING status", async (t) => {
+    const f = fixture(t, {
+      saved: {
+        cartId: "masked",
+        receipt: "signed",
+        checkoutUrl: "https://pay.example/checkout",
+        checkoutPresentation: "modal",
+        status: "WAITING",
+      },
+    });
+    const verification = Promise.withResolvers();
+    const opened = Promise.withResolvers();
+    f.options.fetcher = async (url, options) => {
+      f.requests.push({ url, signal: options.signal });
+      return verification.promise;
+    };
+    f.options.presentCheckout = async ({ verifyOnOpen, checkPayment }) => {
+      assert.equal(verifyOnOpen, true);
+      opened.resolve();
+      return { paid: await checkPayment(), redirected: false };
+    };
+    mountAzupay(f.options);
+    const run = f.click();
+    await opened.promise;
+    assert.equal(f.requests.length, 1);
+    assert.match(f.requests[0].url, /payment-status$/);
+    assert.equal(f.completions.length, 0);
+    verification.resolve({
+      ok: true,
+      json: async () => ({ status: "WAITING", paid: false }),
+    });
+    await run;
+    assert.ok(f.saved());
+    assert.equal(f.completions.length, 0);
+  });
+  it("opens a fresh WAITING session without an immediate status reread and does not place an order", async (t) => {
+    const f = fixture(t);
+    const original = f.options.fetcher;
+    f.options.fetcher = async (...args) => {
+      const response = await original(...args);
+      const body = await response.json();
+      return {
+        ...response,
+        json: async () => ({
+          ...body,
+          status: "WAITING",
+          checkoutPresentation: "modal",
+        }),
+      };
+    };
+    f.options.presentCheckout = async ({ verifyOnOpen }) => {
+      assert.equal(verifyOnOpen, false);
+      assert.ok(f.saved());
+      assert.equal(f.requests.length, 1);
+      return { paid: false, redirected: false };
+    };
+    mountAzupay(f.options);
+    await f.click();
+    assert.equal(f.requests.length, 1);
+    assert.match(f.requests[0].url, /create-session$/);
+    assert.equal(f.completions.length, 0);
+  });
+  it("keeps the completion guard until a verified saved modal order is confirmed", async (t) => {
+    const f = fixture(t, {
+      saved: {
+        cartId: "masked",
+        receipt: "signed",
+        checkoutUrl: "https://pay.example/checkout",
+        checkoutPresentation: "modal",
+      },
+    });
+    f.options.fetcher = async () => ({
+      ok: true,
+      json: async () => ({ status: "COMPLETE", paid: true }),
+    });
+    const completion = Promise.withResolvers();
+    const completing = Promise.withResolvers();
+    f.options.completePayment = async () => {
+      completing.resolve();
+      return completion.promise;
+    };
+    f.options.presentCheckout = async ({ verifyOnOpen, checkPayment }) => {
+      assert.equal(verifyOnOpen, true);
+      return { paid: await checkPayment(), redirected: false };
+    };
+    mountAzupay(f.options);
+    const run = f.click();
+    await completing.promise;
+    assert.ok(f.saved());
+    await f.click();
+    assert.match(f.errors[0].message, /already in progress/);
+    completion.resolve({ number: "10001" });
+    await run;
+    assert.equal(f.saved(), null);
+    assert.equal(f.orders.length, 1);
+  });
   it("persists the session before redirect and never submits a browser amount", async (t) => {
     const f = fixture(t);
     const unmount = mountAzupay(f.options);
