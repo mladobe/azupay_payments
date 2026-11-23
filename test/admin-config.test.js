@@ -429,6 +429,65 @@ describe("admin configuration browser client", () => {
 });
 
 describe("native scope inheritance and minimal changes", () => {
+  it("shows image fields only for the selected logo mode", () => {
+    const customNames = [1, 2, 3].flatMap((index) => [
+      `checkoutLogo${index}Url`,
+      `checkoutLogo${index}Alt`,
+    ]);
+    for (const checkoutLogoMode of ["official", "custom", "none"]) {
+      const names = visibleConfigurationFields(configSchema, {
+        environment: "uat",
+        methods: "both",
+        checkoutLogoMode,
+      }).map((field) => field.name);
+      assert.deepEqual(
+        names.filter((name) => customNames.includes(name)),
+        checkoutLogoMode === "custom" ? customNames : [],
+      );
+      assert.equal(
+        names.includes("officialLogoPermission"),
+        checkoutLogoMode === "official",
+      );
+      assert.ok(names.includes("checkoutLogoMode"));
+      assert.ok(names.includes("checkoutTitle"));
+    }
+  });
+  it("preserves saved image values and hidden edits when switching logo modes", () => {
+    const fields = configSchema.map((field) => ({
+      ...field,
+      value:
+        field.name === "checkoutLogo1Url"
+          ? "https://merchant.example/saved.png"
+          : field.default,
+      inherited: false,
+    }));
+    const draft = {
+      checkoutLogo2Url: "https://merchant.example/new.png",
+      checkoutLogo2Alt: "New merchant logo",
+      officialLogoPermission: true,
+    };
+    const expected = [
+      { name: "officialLogoPermission", value: true },
+      {
+        name: "checkoutLogo2Url",
+        value: "https://merchant.example/new.png",
+      },
+      { name: "checkoutLogo2Alt", value: "New merchant logo" },
+    ];
+    for (const checkoutLogoMode of ["custom", "official", "none", "custom"]) {
+      const visible = visibleConfigurationFields(fields, {
+        environment: "uat",
+        methods: "both",
+        checkoutLogoMode,
+      });
+      assert.deepEqual(configurationPatch(fields, draft), expected);
+      if (checkoutLogoMode === "custom")
+        assert.equal(
+          visible.find((field) => field.name === "checkoutLogo1Url").value,
+          "https://merchant.example/saved.png",
+        );
+    }
+  });
   it("shows only the selected environment/method credential trio, including the combined profile", () => {
     for (const environment of ["uat", "production"]) {
       for (const methods of ["payid", "payto", "both"]) {

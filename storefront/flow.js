@@ -34,7 +34,7 @@ export function hostedCheckout({
     throw new Error("A payment completion callback is required.");
   let busy = false;
 
-  function savedSession() {
+  function savedSession({ checkCart = true } = {}) {
     const raw = storage.getItem(STORAGE_KEY);
     if (!raw) return null;
     let saved;
@@ -45,13 +45,21 @@ export function hostedCheckout({
         "The saved payment cannot be read. Contact support before paying again.",
       );
     }
-    if (saved?.cartId !== cartId)
-      throw new Error(
-        "Another cart has an outstanding payment session. Contact support before paying again.",
-      );
-    if (typeof saved.receipt !== "string" || !saved.receipt)
+    if (
+      typeof saved?.receipt !== "string" ||
+      !saved.receipt ||
+      typeof saved.cartId !== "string" ||
+      !saved.cartId
+    )
       throw new Error(
         "The saved payment is incomplete. Contact support before paying again.",
+      );
+    if (checkCart && saved.cartId !== cartId)
+      throw Object.assign(
+        new Error(
+          "Another cart has an outstanding payment session. We must verify that payment before you can pay for this cart.",
+        ),
+        { code: "PAYMENT_CART_MISMATCH" },
       );
     return saved;
   }
@@ -93,6 +101,13 @@ export function hostedCheckout({
       (status.status === "WAITING" && status.paid === false)
     )
       return status;
+    if (status.status === "EXPIRED" && status.paid === false)
+      throw Object.assign(
+        new Error(
+          "Your bank payment request has expired. Contact support before starting another payment; do not pay again.",
+        ),
+        { code: "PAYMENT_REQUEST_EXPIRED" },
+      );
     throw new Error(
       `Payment request is ${status.status}. Contact support; do not pay again.`,
     );
@@ -113,6 +128,38 @@ export function hostedCheckout({
 
   return {
     hasSession: () => savedSession() !== null,
+    async checkSavedPayment() {
+      const saved = savedSession({ checkCart: false });
+      if (!saved) throw new Error("No saved bank payment was found.");
+      return post("payment-status", { receipt: saved.receipt });
+    },
+    async resetExpiredPayment({ confirmed = false } = {}) {
+      if (confirmed !== true)
+        throw new Error(
+          "Confirm that no money left your bank before resetting this saved payment.",
+        );
+      const snapshot = storage.getItem(STORAGE_KEY);
+      const saved = savedSession({ checkCart: false });
+      if (!saved || saved.cartId === cartId)
+        throw new Error(
+          "Only an expired payment for another cart can be reset here. Contact support before paying again.",
+        );
+      const status = await post("payment-status", { receipt: saved.receipt });
+      if (
+        status?.status !== "EXPIRED" ||
+        status.paid !== false ||
+        status.canReset !== true
+      )
+        throw new Error(
+          "The old bank payment is not confirmed expired with zero money received. Contact support; do not pay again.",
+        );
+      if (storage.getItem(STORAGE_KEY) !== snapshot)
+        throw new Error(
+          "The saved bank payment changed during verification. Check it again before paying.",
+        );
+      storage.removeItem(STORAGE_KEY);
+      return { status: "RESET" };
+    },
     async run({ redirect = true, present = true } = {}) {
       if (busy) throw new Error("A payment check is already in progress.");
       busy = true;

@@ -119,6 +119,34 @@ function fixture({
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("accessible hosted payment modal", () => {
+  for (const verifyOnOpen of [true, false]) {
+    it(`closes and reports confirmed expiration during ${verifyOnOpen ? "initial verification" : "polling"}`, async (t) => {
+      const logged = [];
+      t.mock.method(console, "error", (code) => logged.push(code));
+      const check = Promise.withResolvers();
+      const f = fixture({ verifyOnOpen, pendingCheck: check.promise });
+      const expired = Object.assign(new Error("Payment has expired"), {
+        code: "PAYMENT_REQUEST_EXPIRED",
+      });
+      const rejection = assert.rejects(f.promise, (error) => error === expired);
+      if (!verifyOnOpen) f.timers.values().next().value();
+      check.reject(expired);
+      await rejection;
+      assert.equal(f.dialog.isConnected, false);
+      assert.equal(f.dialog.open, false);
+      assert.equal(f.timers.size, 0);
+      assert.equal(f.signals[0].aborted, true);
+      assert.equal(f.doc.body.style.overflow, "auto");
+      assert.equal(f.trigger.focused, true);
+      f.doc.dispatchEvent(new Event("visibilitychange"));
+      f.messageEvent("https://pay.example", f.frame.contentWindow, {
+        EventType: "PaymentRequest",
+      });
+      assert.equal(f.checks(), 1);
+      assert.deepEqual(f.redirects, []);
+      assert.deepEqual(logged, ["[azupay] CHECKOUT_PAYMENT_EXPIRED"]);
+    });
+  }
   it("loads the iframe while initial verification is pending and aborts that read on close", async () => {
     const check = Promise.withResolvers();
     const f = fixture({ verifyOnOpen: true, pendingCheck: check.promise });

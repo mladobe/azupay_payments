@@ -86,6 +86,9 @@ function fixture() {
     setStatus: (status) => {
       response.PaymentRequestStatus.status = status;
     },
+    setReceived: (amount) => {
+      response.PaymentRequestStatus.amountReceived = amount;
+    },
   };
 }
 const input = {
@@ -102,6 +105,30 @@ const order = {
 };
 
 describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", () => {
+  it("permits reset only for verified expiration with an explicit zero received amount", async () => {
+    for (const status of ["WAITING", "EXPIRED", "RETURN_COMPLETE", "UNKNOWN"]) {
+      for (const amount of [undefined, null, 0, "0.00", 0.01, 10.29]) {
+        const f = fixture();
+        const session = await f.service.createSession(input);
+        f.setStatus(status);
+        f.setReceived(amount);
+        const result = await f.service.status(session.receipt);
+        assert.equal(
+          result.canReset,
+          status === "EXPIRED" && [0, "0.00"].includes(amount),
+          `${status} with ${amount}`,
+        );
+        assert.equal(result.paid, false);
+      }
+    }
+    const f = fixture();
+    const session = await f.service.createSession(input);
+    f.setStatus("EXPIRED");
+    f.setReceived("invalid");
+    await assert.rejects(f.service.status(session.receipt), {
+      code: "INVALID_AMOUNT",
+    });
+  });
   it("loads scoped configuration while owned-cart binding is still pending, but waits for both before creating payment", async () => {
     const f = fixture();
     const quote = Promise.withResolvers();
@@ -329,6 +356,7 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
     assert.deepEqual(await f.service.status(session.receipt), {
       status: "WAITING",
       paid: false,
+      canReset: false,
     });
     const checkoutOrder = {
       ...order,
@@ -342,6 +370,7 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
     assert.deepEqual(await f.service.status(session.receipt), {
       status: "COMPLETE",
       paid: true,
+      canReset: false,
     });
     const paid = await f.service.validate(checkoutOrder);
     assert.equal(paid.quoteId, 42);
@@ -357,6 +386,7 @@ describe("end-to-end payment service with Commerce/Azupay boundaries stubbed", (
     assert.deepEqual(await f.service.status(session.receipt), {
       status: "RETURN_COMPLETE",
       paid: false,
+      canReset: false,
     });
   });
   it("offline-invoices only verified complete orders and surfaces partial batch failures", async () => {

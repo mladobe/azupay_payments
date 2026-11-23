@@ -108,7 +108,156 @@ function fixture() {
 }
 const request = { cartId: "existing-cart", code: "azupay" };
 
+class RecoveryElement extends EventTarget {
+  children = [];
+  dataset = {};
+  checked = false;
+  append(...children) {
+    this.children.push(...children);
+  }
+  remove() {
+    this.removed = true;
+  }
+}
+
 describe("portable Azupay EDS adapter", () => {
+  it("verifies an old cart and offers an explicit reset without creating payment until the next native click", async (t) => {
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => new RecoveryElement() };
+    t.after(() => {
+      globalThis.document = previous;
+    });
+    t.mock.method(console, "error", () => {});
+    const f = fixture();
+    f.storage.setItem(
+      "azupay-checkout-v1",
+      JSON.stringify({
+        cartId: "old-cart",
+        receipt: "old-signed",
+      }),
+    );
+    const controls = [];
+    f.options.block.prepend = (element) => controls.push(element);
+    const original = f.options.fetcher;
+    let canReset = true;
+    f.options.fetcher = async (url, options) => {
+      if (url.endsWith("/payment-status")) {
+        f.calls.push({ kind: "http", url, request: options });
+        return {
+          ok: true,
+          json: async () => ({ status: "EXPIRED", paid: false, canReset }),
+        };
+      }
+      return original(url, options);
+    };
+    const handler = f.handler();
+    assert.deepEqual(await handler(request), {
+      status: "BLOCKED",
+      code: "PAYMENT_CART_MISMATCH",
+    });
+    assert.match(f.status.textContent, /zero money received/);
+    const [label, reset] = controls[0].children;
+    const confirmation = label.children[0];
+    assert.equal(reset.disabled, true);
+    confirmation.checked = true;
+    confirmation.dispatchEvent(new Event("change"));
+    assert.equal(reset.disabled, false);
+    canReset = false;
+    reset.dispatchEvent(new Event("click"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(f.saved());
+    assert.equal(confirmation.checked, false);
+    assert.equal(reset.disabled, true);
+    assert.deepEqual(f.calls.at(-1), { kind: "lock", locked: true });
+    assert.match(f.status.textContent, /not confirmed/);
+    canReset = true;
+    confirmation.checked = true;
+    confirmation.dispatchEvent(new Event("change"));
+    reset.dispatchEvent(new Event("click"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.saved(), null);
+    assert.equal(controls[0].removed, true);
+    assert.match(f.status.textContent, /No payment was created/);
+    assert.equal(f.calls.filter(({ kind }) => kind === "native").length, 0);
+    assert.equal(
+      f.calls.filter(({ url }) => url?.endsWith("/create-session")).length,
+      0,
+    );
+    assert.equal(
+      f.calls.filter(({ url }) => url?.endsWith("/payment-status")).length,
+      3,
+    );
+    assert.deepEqual(f.calls.at(-1), { kind: "lock", locked: false });
+    await handler(request);
+    assert.equal(
+      f.calls.filter(({ url }) => url?.endsWith("/create-session")).length,
+      1,
+    );
+  });
+  it("keeps cross-cart paid, pending, legacy and failed verification inline without reset controls", async (t) => {
+    t.mock.method(console, "error", () => {});
+    for (const status of [
+      { status: "WAITING", paid: false, canReset: false },
+      { status: "COMPLETE", paid: true, canReset: false },
+      { status: "EXPIRED", paid: false },
+      null,
+    ]) {
+      const f = fixture();
+      const saved = JSON.stringify({
+        cartId: "old-cart",
+        receipt: "old-signed",
+      });
+      f.storage.setItem("azupay-checkout-v1", saved);
+      const controls = [];
+      f.options.block.prepend = (element) => controls.push(element);
+      f.options.fetcher = async (url) => {
+        f.calls.push({ kind: "http", url });
+        if (!status) throw new Error("Unavailable");
+        return { ok: true, json: async () => status };
+      };
+      assert.equal((await f.handler()(request)).status, "BLOCKED");
+      assert.equal(f.saved(), saved);
+      assert.equal(controls.length, 0);
+      assert.equal(f.calls.filter(({ kind }) => kind === "native").length, 0);
+      assert.deepEqual(f.calls.at(-1), { kind: "lock", locked: true });
+      assert.match(f.status.textContent, /contact support/i);
+    }
+  });
+  it("surfaces saved-payment expiration while retaining the receipt and cart lock", async () => {
+    const f = fixture();
+    const saved = JSON.stringify({
+      cartId: request.cartId,
+      receipt: "test-signed-receipt",
+      checkoutUrl: "https://pay.uat.apps.azupay.com.au/test",
+      checkoutPresentation: "modal",
+    });
+    f.storage.setItem("azupay-checkout-v1", saved);
+    f.options.fetcher = async (url) => {
+      f.calls.push({ kind: "http", url });
+      return {
+        ok: true,
+        json: async () => ({ status: "EXPIRED", paid: false }),
+      };
+    };
+    f.options.presentCheckout = async ({ checkPayment }) => ({
+      paid: await checkPayment(),
+      redirected: false,
+    });
+    assert.deepEqual(await f.handler()(request), {
+      status: "BLOCKED",
+      code: "PAYMENT_REQUEST_EXPIRED",
+    });
+    assert.match(f.status.textContent, /request has expired/);
+    assert.equal(f.saved(), saved);
+    assert.equal(f.calls.filter(({ kind }) => kind === "native").length, 0);
+    assert.ok(
+      f.calls
+        .filter(({ kind }) => kind === "http")
+        .every(({ url }) => url.endsWith("/payment-status")),
+    );
+    assert.deepEqual(f.calls.at(-1), { kind: "lock", locked: true });
+    assert.deepEqual(f.redirects, []);
+  });
   it("reuses branding's validated metadata on click, expires it and retries failed lookups", async (t) => {
     const f = fixture();
     let clock = Date.now();
@@ -166,9 +315,9 @@ describe("portable Azupay EDS adapter", () => {
       storeCode: "different_store",
     })(request);
     assert.equal(discoveries(), 4);
-    await assert.rejects(
-      handler({ ...request, cartId: "different-cart" }),
-      /Another cart/,
+    assert.equal(
+      (await handler({ ...request, cartId: "different-cart" })).status,
+      "BLOCKED",
     );
     assert.equal(discoveries(), 5);
   });
@@ -421,9 +570,9 @@ describe("portable Azupay EDS adapter", () => {
       handler({ ...request, code: "checkmo" }),
       /outstanding/,
     );
-    await assert.rejects(
-      handler({ ...request, cartId: "another-cart" }),
-      /Another cart/,
+    assert.equal(
+      (await handler({ ...request, cartId: "another-cart" })).status,
+      "BLOCKED",
     );
     assert.equal(f.calls.filter((call) => call.kind === "native").length, 0);
     const b2b = fixture();

@@ -188,12 +188,28 @@ saved values and unsaved edits; saving includes all pending profile edits.
 Existing generic App Management forms are not dynamically filtered.
 
 The checkout-loading improvements also require the separately upgraded
-[0.1.15 merchant browser bundle](STOREFRONT.md#upgrade-an-unchanged-010-through-0114-installation).
+[merchant browser bundle](STOREFRONT.md#upgrade-an-unchanged-010-through-0116-installation).
 An App Builder deployment or GitHub source push does not update the merchant's
 storefront repository or AEM Code Sync publication. Until that separate upgrade,
 the existing storefront remains compatible but keeps its previous loading flow.
 Verify both fresh UAT checkout and saved-session resume after publishing the
 storefront; do not clear paid sessions just to measure performance.
+
+### Updating to 0.1.16
+
+Rebuild and upgrade/publish the merchant browser bundle for explicit expiration
+handling. Server-confirmed expired payments close the modal and show a checkout
+warning, preserving the receipt and cart lock. No backend deployment is needed.
+See the [hash-verified upgrade commands](STOREFRONT.md#upgrade-an-unchanged-010-through-0116-installation).
+
+### Updating to 0.1.17
+
+Deploy the updated App Builder payment-status backend and separately
+upgrade/publish the merchant browser bundle for
+[guarded old-cart recovery](STOREFRONT.md#a-saved-payment-belongs-to-another-cart).
+Reset requires server-confirmed expiration with zero received and explicit
+shopper confirmation; paid, pending and unverifiable records remain blocked.
+Keep the signing/encryption keys and production gates unchanged.
 
 ## Associate and install in Commerce
 
@@ -313,7 +329,7 @@ display. The 0.1.11 schema/admin cleanup does not change that browser bundle or
 require a reinstall. Older bundles need the reviewed upgrade for the popover;
 Version 0.1.12 does require upgrading and publishing the storefront for
 white-label copy, selector branding and simplified modal controls;
-see [storefront version compatibility](STOREFRONT.md#upgrade-an-unchanged-010-through-0114-installation).
+see [storefront version compatibility](STOREFRONT.md#upgrade-an-unchanged-010-through-0116-installation).
 
 **App Builder deployment does not publish the merchant's storefront.** The normal
 EDS installation returns to the same checkout path; no new CMS return page is

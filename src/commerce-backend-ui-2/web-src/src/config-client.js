@@ -197,7 +197,10 @@ export function configurationModel(document, parent, scope) {
   });
 }
 
-export function visibleConfigurationFields(fields, { environment, methods }) {
+export function visibleConfigurationFields(
+  fields,
+  { environment, methods, checkoutLogoMode },
+) {
   return fields.filter(({ name }) => {
     const profile =
       /^AZUPAY_(UAT|PRODUCTION)_(PAYID|PAYTO|BOTH)_(CLIENT_ID|API_KEY|DISTRIBUTABLE_KEY)$/.exec(
@@ -208,6 +211,10 @@ export function visibleConfigurationFields(fields, { environment, methods }) {
         profile[1].toLowerCase() === environment &&
         profile[2].toLowerCase() === methods
       );
+    if (/^checkoutLogo[1-3](Url|Alt)$/.test(name))
+      return checkoutLogoMode === "custom";
+    if (name === "officialLogoPermission")
+      return checkoutLogoMode === "official";
     return name !== "productionConfirmed" || environment === "production";
   });
 }

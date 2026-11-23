@@ -61,6 +61,21 @@ draft. Save or discard before changing scope or reloading. After a failed or
 ambiguous save, editing is blocked until configuration is reloaded so that a
 possibly successful write is not mistaken for a failed one.
 
+### Checkout images
+
+The Sales-menu editor shows image settings matching **Checkout logos**:
+
+- **Official PayID / PayTo logos:** shows the logo-permission checkbox, not custom
+  image fields.
+- **Custom hosted images:** shows the three image URL/description pairs, not the
+  official-logo permission.
+- **No images:** hides both sets of additional image settings.
+
+Visibility follows inherited selections and unsaved dropdown changes immediately.
+Switching modes preserves saved image settings and unsaved edits; Save includes
+hidden pending edits. This filtering does not change Adobe's generic App Management
+form.
+
 ### Sub-account credentials
 
 After deploying the matching backend, schema and admin UI, enter credentials in

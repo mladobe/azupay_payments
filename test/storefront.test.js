@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { mountAzupay } from "../storefront/azupay.js";
+import { hostedCheckout } from "../storefront/flow.js";
 
 class Element {
   children = [];
@@ -90,6 +91,151 @@ function fixture(t, { returning = false, saved = null } = {}) {
 }
 
 describe("hosted checkout browser adapter (DOM/storage boundary stubs)", () => {
+  it("requires confirmation and a fresh server check before clearing only an old expired session", async (t) => {
+    const f = fixture(t, {
+      saved: { cartId: "old-cart", receipt: "old-signed" },
+    });
+    let canReset = true;
+    const checks = [];
+    const recovery = hostedCheckout({
+      ...f.options,
+      fetcher: async (url, options) => {
+        checks.push({ url, body: JSON.parse(options.body) });
+        return {
+          ok: true,
+          json: async () => ({ status: "EXPIRED", paid: false, canReset }),
+        };
+      },
+    });
+    await assert.rejects(recovery.resetExpiredPayment(), /Confirm/);
+    assert.equal(checks.length, 0);
+    assert.equal((await recovery.checkSavedPayment()).canReset, true);
+    canReset = false;
+    await assert.rejects(
+      recovery.resetExpiredPayment({ confirmed: true }),
+      /not confirmed/,
+    );
+    assert.ok(f.saved());
+    canReset = true;
+    assert.deepEqual(await recovery.resetExpiredPayment({ confirmed: true }), {
+      status: "RESET",
+    });
+    assert.equal(f.saved(), null);
+    assert.equal(checks.length, 3);
+    assert.ok(
+      checks.every(
+        ({ url, body }) =>
+          url.endsWith("/payment-status") && body.receipt === "old-signed",
+      ),
+    );
+    assert.equal(f.completions.length, 0);
+    assert.equal(f.redirects.length, 0);
+    assert.equal(recovery.hasSession(), false);
+  });
+  it("keeps paid, pending, inconsistent and legacy status responses blocked", async (t) => {
+    const f = fixture(t, {
+      saved: { cartId: "old-cart", receipt: "old-signed" },
+    });
+    for (const status of [
+      { status: "COMPLETE", paid: true, canReset: true },
+      { status: "WAITING", paid: false, canReset: true },
+      { status: "EXPIRED", paid: true, canReset: true },
+      { status: "EXPIRED", paid: false },
+      { status: "UNKNOWN", paid: false },
+    ]) {
+      const before = f.saved();
+      const flow = hostedCheckout({
+        ...f.options,
+        fetcher: async () => ({ ok: true, json: async () => status }),
+      });
+      await assert.rejects(
+        flow.resetExpiredPayment({ confirmed: true }),
+        /not confirmed/,
+      );
+      assert.equal(f.saved(), before);
+      assert.equal(f.completions.length, 0);
+    }
+  });
+  it("does not clear a changed session, unverifiable payment or the current cart's session", async (t) => {
+    const f = fixture(t);
+    for (const boundary of ["changed", "unavailable", "current", "storage"]) {
+      f.options.storage.setItem(
+        "azupay-checkout-v1",
+        JSON.stringify({
+          cartId: boundary === "current" ? "masked" : "old-cart",
+          receipt: "old-signed",
+        }),
+      );
+      const before = f.saved();
+      const flow = hostedCheckout({
+        ...f.options,
+        fetcher: async () => {
+          if (boundary === "unavailable")
+            throw new Error("Verification unavailable");
+          if (boundary === "changed")
+            f.options.storage.setItem(
+              "azupay-checkout-v1",
+              JSON.stringify({
+                cartId: "third-cart",
+                receipt: "other-signed",
+              }),
+            );
+          return {
+            ok: true,
+            json: async () => ({
+              status: "EXPIRED",
+              paid: false,
+              canReset: true,
+            }),
+          };
+        },
+      });
+      if (boundary === "storage")
+        f.options.storage.removeItem = () => {
+          throw new Error("Storage unavailable");
+        };
+      await assert.rejects(flow.resetExpiredPayment({ confirmed: true }));
+      assert.ok(f.saved());
+      if (boundary === "changed")
+        assert.equal(JSON.parse(f.saved()).receipt, "other-signed");
+      else assert.equal(f.saved(), before);
+      assert.equal(f.completions.length, 0);
+    }
+  });
+  for (const checkoutPresentation of ["modal", "redirect"]) {
+    it(`reports expired ${checkoutPresentation} payments and retains the receipt across retries`, async (t) => {
+      const f = fixture(t, {
+        saved: {
+          cartId: "masked",
+          receipt: "signed",
+          checkoutUrl: "https://pay.example/checkout",
+          checkoutPresentation,
+        },
+      });
+      const saved = f.saved();
+      f.options.fetcher = async (url) => {
+        f.requests.push({ url });
+        return {
+          ok: true,
+          json: async () => ({ status: "EXPIRED", paid: false }),
+        };
+      };
+      f.options.presentCheckout = async ({ checkPayment }) => ({
+        paid: await checkPayment(),
+        redirected: false,
+      });
+      mountAzupay(f.options);
+      await f.click();
+      assert.match(f.message(), /request has expired/);
+      assert.equal(f.errors[0].code, "PAYMENT_REQUEST_EXPIRED");
+      await f.click();
+      assert.equal(f.requests.length, 2);
+      assert.ok(f.requests.every(({ url }) => url.endsWith("/payment-status")));
+      assert.equal(f.saved(), saved);
+      assert.equal(f.completions.length, 0);
+      assert.equal(f.redirects.length, 0);
+    });
+  }
   it("opens a resumed iframe before verification resolves, ignoring persisted WAITING status", async (t) => {
     const f = fixture(t, {
       saved: {

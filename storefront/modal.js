@@ -166,8 +166,13 @@ export function openHostedCheckout({
             " Automatic checks have paused. Select Check payment status under Need help with your payment? when ready.";
         if (checks >= 60) help.open = true;
         schedule();
-      } catch {
+      } catch (error) {
         if (finished) return;
+        if (error?.code === "PAYMENT_REQUEST_EXPIRED") {
+          console.error("[azupay] CHECKOUT_PAYMENT_EXPIRED");
+          finish(null, error);
+          return;
+        }
         console.error("[azupay] CHECKOUT_PAYMENT_CHECK_FAILED");
         message.setAttribute("role", "alert");
         message.textContent =

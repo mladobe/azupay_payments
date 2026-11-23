@@ -4,6 +4,28 @@ Changes are grouped by implementation version. These entries describe local
 development history, not previously published GitHub releases or certification.
 The first public release is pending ownership/licence approval and acceptance.
 
+## 0.1.17
+
+- Verify saved payments for other carts instead of triggering the native generic
+  order-error screen. Keep cart mismatch and confirmed expiration warnings inline.
+- Offer explicit reset only for another cart's server-verified `EXPIRED` payment
+  with zero money received and shopper confirmation that no money left their bank.
+  Reverify on reset and retain the record if it changes or verification fails.
+  Reset does not create payment or place an order. Paid, pending, unknown and
+  older status responses remain blocked; native order failures still propagate.
+- Deploy the updated payment-status backend and separately upgrade/publish the
+  merchant browser bundle. Support hash-verified upgrades through 0.1.16.
+
+## 0.1.16
+
+- Surface server-confirmed payment expiration instead of describing it as a
+  verification outage. Close the expired modal and stop its iframe/polling while
+  retaining the signed receipt and outstanding-payment cart lock. Do not create
+  another payment or place an order.
+- Rebuild and separately upgrade/publish the merchant browser bundle. Support
+  hash-verified upgrades from 0.1.0 through 0.1.15, preserving merchant checkout
+  source. No backend deployment is required for this browser-only fix.
+
 ## 0.1.15
 
 - Show only the active environment/payment-method credential trio in the

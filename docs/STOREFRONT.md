@@ -60,14 +60,14 @@ node dist/eds/bin/install.js --target /absolute/path/to/storefront --dry-run
 node dist/eds/bin/install.js --target /absolute/path/to/storefront
 ```
 
-For another merchant, distribute `dist/azupay-commerce-eds-0.1.15.tgz`.
+For another merchant, distribute `dist/azupay-commerce-eds-0.1.17.tgz`.
 This archive contains a self-contained Node installer, the browser bundle and
 this guide. It contains no Adobe/Azupay credentials and needs no additional
 runtime dependencies.
 
 ```sh
 mkdir azupay-eds-installer
-tar -xzf /path/to/azupay-commerce-eds-0.1.15.tgz -C azupay-eds-installer
+tar -xzf /path/to/azupay-commerce-eds-0.1.17.tgz -C azupay-eds-installer
 node azupay-eds-installer/package/bin/install.js \
   --target /absolute/path/to/storefront --dry-run
 node azupay-eds-installer/package/bin/install.js \
@@ -89,15 +89,15 @@ The installer:
 - Creates `.azupay-eds-installation.json` with release/content hashes. Repeating
   the same installer is a no-op. Edited installed files, unmanaged Azupay code,
   changed releases, symlinked targets and unsupported layouts fail explicitly.
-  The explicit `--upgrade` option supports reviewed releases 0.1.0 through 0.1.14
-  to 0.1.15 after verifying every installed file's hash.
+  The explicit `--upgrade` option supports reviewed releases 0.1.0 through 0.1.16
+  to 0.1.17 after verifying every installed file's hash.
 
 Preflight checks all planned edits before writing. Do not run concurrent
 installers or edit checkout files during installation. Keep the installation
 manifest with the source changes. For an upgrade, review both the merchant's
 checkout changes and the new release before replacing an installation.
 
-### Upgrade an unchanged 0.1.0 through 0.1.14 installation
+### Upgrade an unchanged 0.1.0 through 0.1.16 installation
 
 ```sh
 node dist/eds/bin/install.js --target /absolute/path/to/storefront --upgrade --dry-run
@@ -172,6 +172,17 @@ backend and explicitly upgrade/publish the generated storefront outputs; App
 Builder deployment alone cannot apply the iframe/loading improvements.
 Upgrades from 0.1.12 through 0.1.14 preserve merchant checkout, containers and
 initializer source, replacing only the browser bundle and installation manifest.
+
+Version 0.1.16 closes the modal when server verification confirms `EXPIRED`
+and displays an explicit expiration warning in checkout. It retains the receipt
+and cart lock; retry checks the same payment, never creates a replacement.
+Upgrade/publish the merchant browser bundle separately. Upgrades from 0.1.15
+replace only the browser bundle and manifest; no backend deployment is required.
+
+Version 0.1.17 adds guarded recovery when a saved payment belongs to another cart.
+Deploy the new payment-status backend, then upgrade/publish the merchant browser
+bundle. Older backends remain compatible but cannot authorize reset. Upgrades
+from 0.1.15/0.1.16 replace only the bundle and installation manifest.
 
 ## 3. Review, build and publish the merchant storefront
 
@@ -326,6 +337,28 @@ keys into a frontend config. Do not expose the private `reconcile` action.
    Failures/unconfirmed orders retain the receipt and show a do-not-pay-again
    warning. Other payment methods cannot place this cart while it is outstanding.
 
+### A saved payment belongs to another cart
+
+The saved record is scoped to the browser tab, not just the current cart. Signing
+in, cart merges or a later cart can leave an old record behind. The adapter must
+not attach that payment to the new cart or silently create another payment.
+Version 0.1.17 verifies the old receipt and keeps the warning in checkout instead
+of triggering the native generic order-error screen.
+
+**Reset expired payment for the old cart** appears only when the backend confirms
+`EXPIRED` and an explicit zero amount received. The shopper must confirm that no
+money left their bank. Reset performs a fresh server check and clears only the
+unchanged saved record; it never creates payment or places an order. Review the
+current cart and use **Pay by Bank** on a separate click afterward.
+If money left the bank, or the shopper is unsure, contact support instead.
+
+Paid, pending, unknown, missing-amount and unverifiable payments remain blocked,
+as do older backend responses without reset eligibility. Current-cart expired
+payments require support: resetting browser state cannot reopen a closed provider
+request. If a changed masked cart ID still resolves to the same underlying quote,
+the provider's idempotency guard may likewise reject creation of a closed request.
+Do not delete browser payment records to bypass these checks.
+
 Test guest and signed-in carts, different store views, decline/expiry/pending,
 refresh/return, terms validation and other payment methods. Only session creation
 sends the current customer token to Runtime; that token is not stored in browser
@@ -361,6 +394,12 @@ click once the server verifies it. A payment completed after an initial WAITING
 check still asks for the final **Complete your order** click. Verification errors
 keep the receipt and show recovery controls; displaying the iframe is not proof
 of payment.
+
+Server-confirmed `EXPIRED` status closes the modal, stops its iframe and checks,
+and displays the expiration warning in checkout rather than a verification
+outage. The receipt and cart lock remain intact. Contact support before starting
+another payment; retries only verify the existing request. Expiration does not
+prove that no money left the shopper's bank account.
 
 A fresh create-session response with `status: "WAITING"` can open hosted checkout
 without an immediate duplicate status lookup. Only that live response qualifies:

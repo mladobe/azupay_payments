@@ -138,7 +138,15 @@ export function paymentService(deps) {
       const status = assertPaymentMatches(receipt, result, profile, false);
       if (status.status === "COMPLETE")
         assertPaymentMatches(receipt, result, profile);
-      return { status: status.status, paid: status.status === "COMPLETE" };
+      return {
+        status: status.status,
+        paid: status.status === "COMPLETE",
+        canReset:
+          status.status === "EXPIRED" &&
+          status.amountReceived !== undefined &&
+          status.amountReceived !== null &&
+          minorUnits(status.amountReceived) === 0,
+      };
     },
     async validate(order, { checkExpiry = true } = {}) {
       requireValue(

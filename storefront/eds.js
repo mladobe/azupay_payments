@@ -554,7 +554,7 @@ export const azupayPaymentSlot = {
     message.dataset.azupayStatus = "";
     message.setAttribute("role", "status");
     message.textContent = hasPendingPayment()
-      ? "Your bank payment session is saved. Review your details and select Complete your order below. We'll verify your existing payment without creating another bank payment."
+      ? "A bank payment session is saved in this tab. Select Complete your order to check whether it belongs to this cart. No new bank payment will be created while it remains saved."
       : "Pay securely from your bank account. After payment is verified, select Complete your order to finish.";
     container.append(message);
     ctx.replaceHTML(container);
@@ -584,6 +584,12 @@ export function guardAzupayPlaceOrder(
   },
 ) {
   let running = false;
+  let recovery;
+  const updatePaymentControls = () => {
+    lockCart(hasPendingPayment(storage));
+    for (const label of block.querySelectorAll("[data-azupay-order-label]"))
+      label.textContent = azupayButtonLabel(storage);
+  };
   const showStatus = (message, error = false) => {
     let status = block.querySelector("[data-azupay-status]");
     if (!status) {
@@ -593,6 +599,78 @@ export function guardAzupayPlaceOrder(
     }
     status.setAttribute("role", error ? "alert" : "status");
     status.textContent = message;
+  };
+  const recoverOtherCart = async (flow, error) => {
+    console.error("[azupay] PAYMENT_CART_MISMATCH");
+    showStatus(`${error.message} Checking the old payment...`, true);
+    let status;
+    try {
+      status = await flow.checkSavedPayment();
+    } catch {
+      console.error("[azupay] SAVED_PAYMENT_VERIFICATION_FAILED");
+      showStatus(
+        "Another cart has a saved bank payment, and its status could not be verified. Retry the check or contact support; do not pay again.",
+        true,
+      );
+      return { status: "BLOCKED", code: "PAYMENT_CART_MISMATCH" };
+    }
+    if (
+      status?.status !== "EXPIRED" ||
+      status.paid !== false ||
+      status.canReset !== true
+    ) {
+      showStatus(
+        "Another cart has a saved bank payment that is not confirmed expired with zero money received. Return to that cart or contact support; do not pay again.",
+        true,
+      );
+      return { status: "BLOCKED", code: "PAYMENT_CART_MISMATCH" };
+    }
+    showStatus(
+      "The old cart's bank payment has expired and the provider reports zero money received. If no money left your bank, confirm below to reset the saved session. If you paid or are unsure, contact support; do not reset or pay again.",
+      true,
+    );
+    recovery = document.createElement("div");
+    recovery.dataset.azupayRecovery = "";
+    const label = document.createElement("label");
+    const confirmation = document.createElement("input");
+    confirmation.type = "checkbox";
+    label.append(
+      confirmation,
+      " I confirm no money left my bank for the old payment.",
+    );
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.textContent = "Reset expired payment for the old cart";
+    reset.disabled = true;
+    confirmation.addEventListener("change", () => {
+      reset.disabled = running || !confirmation.checked;
+    });
+    const controls = recovery;
+    reset.addEventListener("click", async () => {
+      if (running || !confirmation.checked) return;
+      running = true;
+      reset.disabled = true;
+      confirmation.disabled = true;
+      try {
+        await flow.resetExpiredPayment({ confirmed: confirmation.checked });
+        controls.remove();
+        showStatus(
+          "The old expired session was reset. No payment was created. Review this cart and select Pay by Bank when ready.",
+        );
+      } catch (error) {
+        console.error("[azupay] SAVED_PAYMENT_RESET_FAILED");
+        showStatus(`${error.message} If you paid, do not pay again.`, true);
+      } finally {
+        running = false;
+        confirmation.checked = false;
+        confirmation.disabled = false;
+        reset.disabled = true;
+        updatePaymentControls();
+      }
+    });
+    recovery.append(label, reset);
+    block.prepend(recovery);
+    return { status: "BLOCKED", code: "PAYMENT_CART_MISMATCH" };
   };
   return async (request) => {
     if (running)
@@ -614,10 +692,14 @@ export function guardAzupayPlaceOrder(
       throw error;
     }
     running = true;
+    recovery?.remove();
+    recovery = undefined;
+    let flow;
+    let completing = false;
     try {
       lockCart(true);
       showStatus("Preparing secure bank payment...");
-      const flow = hostedCheckout({
+      flow = hostedCheckout({
         actionBaseUrl: await getActionBase(graphql, request.cartId, storeCode),
         cartId: request.cartId,
         returnUrl,
@@ -631,6 +713,7 @@ export function guardAzupayPlaceOrder(
           .querySelector("[data-azupay-order-label]")
           ?.closest("button"),
         completePayment: async (paymentMethod) => {
+          completing = true;
           await attachPaymentMethod({
             graphql,
             cartId: request.cartId,
@@ -666,16 +749,20 @@ export function guardAzupayPlaceOrder(
         );
       return result;
     } catch (error) {
+      if (!completing && error?.code === "PAYMENT_CART_MISMATCH")
+        return await recoverOtherCart(flow, error);
       showStatus(
         `${error.message} If money has left your bank, do not pay again.`,
         true,
       );
+      if (!completing && error?.code === "PAYMENT_REQUEST_EXPIRED") {
+        console.error("[azupay] PAYMENT_REQUEST_EXPIRED");
+        return { status: "BLOCKED", code: error.code };
+      }
       throw error;
     } finally {
       running = false;
-      lockCart(hasPendingPayment(storage));
-      for (const label of block.querySelectorAll("[data-azupay-order-label]"))
-        label.textContent = azupayButtonLabel(storage);
+      updatePaymentControls();
     }
   };
 }
